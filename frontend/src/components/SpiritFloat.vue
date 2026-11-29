@@ -135,9 +135,7 @@ function loadPos() {
   pos.value = { ...dock };
 }
 
-/** 展开时尽量贴着 dock，只在越界时轻推，避免弹到屏幕角。
- *  额外避让右栏数字人面板（.avatar-panel）：展开后若与之重叠，
- *  整体左移到它的左侧，避免盖住播放/停止按钮。 */
+/** 展开时尽量贴着 dock，只在越界时轻推，避免弹到屏幕角。 */
 function placeExpandedNearDock() {
   const dock = dockPos.value;
   const w = rootEl.value?.offsetWidth || 320;
@@ -148,8 +146,8 @@ function placeExpandedNearDock() {
   let x = dock.x + dockW - w;
   let y = dock.y + dockH - h;
 
-  // 避让右栏播放器、课件右侧缩略图栏与讲义划词浮层
-  const avoidSelectors = [".avatar-panel .player", ".thumb-rail", ".anno-toolbar"];
+  // 避让课件右侧缩略图栏与讲义划词浮层
+  const avoidSelectors = [".thumb-rail", ".anno-toolbar"];
   for (const sel of avoidSelectors) {
     const el = document.querySelector(sel);
     if (!el) continue;

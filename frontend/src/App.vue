@@ -15,6 +15,7 @@ import {
 import AskSpace from "./components/AskSpace.vue";
 import AvatarPanel from "./components/AvatarPanel.vue";
 import CaseLab from "./components/CaseLab.vue";
+import HintTip from "./components/HintTip.vue";
 import LessonReadingPanel from "./components/LessonReadingPanel.vue";
 import LoginView from "./components/LoginView.vue";
 import PptClassroom from "./components/PptClassroom.vue";
@@ -543,11 +544,6 @@ const nextReady = computed(() => {
   if (i < 0) return list[0];
   return list[(i + 1) % list.length];
 });
-const sessionLabel = computed(() => {
-  const t = current.value?.topic?.title;
-  if (!t) return "尚未进入知识点";
-  return `${t} · ${lessonParts.value[section.value]}`;
-});
 const coach = computed(() => {
   const title = current.value?.topic?.title || "本知识点";
   const backCase = { label: "返回案例", run: "case" };
@@ -812,35 +808,12 @@ function setupHeroObserver() {
   heroObserver.observe(heroArtEl.value);
 }
 
-const FLOAT_KEY = "zhixu_spirit_float_enabled";
-/** 学习台：允许在右栏大数字人里关掉右下角浮层，避免两个形象同屏 */
-const floatSpiritEnabled = ref(
-  (() => {
-    try {
-      return localStorage.getItem(FLOAT_KEY) !== "0";
-    } catch {
-      return true;
-    }
-  })()
-);
-
-function toggleFloatSpirit() {
-  floatSpiritEnabled.value = !floatSpiritEnabled.value;
-  try {
-    localStorage.setItem(FLOAT_KEY, floatSpiritEnabled.value ? "1" : "0");
-  } catch {
-    /* ignore */
-  }
-}
-
 const spiritFloatVisible = computed(() => {
-  // 口播主场：课件、答疑必须有小知知，不受学习台「关掉浮层」开关影响
-  if (view.value === "classroom" || view.value === "qa") return true;
-  if (!floatSpiritEnabled.value) return false;
   // 目录是索引页：浮层会压住卡片右下角主按钮，且此页无需就地提问
   if (view.value === "catalog") return false;
   // 首页大知知还在视口时不重复出现
   if (view.value === "home" && heroZhizhiInView.value) return false;
+  // 学习台只留可拖浮层；课件 / 答疑同样靠浮层口播
   return true;
 });
 
@@ -1831,8 +1804,10 @@ function runCoach(run) {
           <div class="workspace-header">
             <div>
               <div class="eyebrow">课程学习 · 整讲学习台</div>
-              <h1 class="h1">{{ current?.chapter?.title || current?.topic?.title }}</h1>
-              <p class="tiny" style="margin: 8px 0 0">{{ current?.topic?.desc }}</p>
+              <h1 class="h1">
+                {{ current?.chapter?.title || current?.topic?.title }}
+                <HintTip v-if="current?.topic?.desc" :text="current.topic.desc" />
+              </h1>
             </div>
             <div class="workspace-actions">
               <div class="step-dots" role="tablist" aria-label="学习阶段">
@@ -1929,6 +1904,7 @@ function runCoach(run) {
               <!-- 案例说明：每讲都有；与决策现场拆开 -->
               <div class="lesson-body" v-if="section === CASE_SECTION">
                 <CaseLab
+                  :key="`case-${activeTopicId}`"
                   :case-item="activeStory"
                   :cases="storyCases"
                   :case-index="caseIndex"
@@ -1950,7 +1926,7 @@ function runCoach(run) {
                 <KeepAlive :max="1">
                   <CaseLab
                     v-if="hasComputeLab && section === labSectionIndex"
-                    :key="`${labSessionNonce}-${activeTopicId}`"
+                    :key="`${labSessionNonce}-${activeTopicId}-quiet`"
                     :case-item="activeLab"
                     :cases="labCases"
                     :case-index="labIndex"
@@ -2112,47 +2088,6 @@ function runCoach(run) {
                 </div>
               </div>
             </section>
-
-            <AvatarPanel
-              class="avatar-panel"
-              :speaking="speaking"
-              :paused="paused"
-              :line="currentLine"
-              :supported="supported"
-              :section-label="sessionLabel"
-              @play="playSection"
-              @pause="onPause"
-              @resume="onResume"
-              @stop="stop"
-              @prev="prevSection"
-              @next="nextSection"
-            >
-              <template #extra>
-                <div class="float-switch">
-                  <div class="float-switch-head">
-                    <span class="float-switch-label">页面浮层知知</span>
-                    <button
-                      class="switch"
-                      :class="{ on: floatSpiritEnabled }"
-                      type="button"
-                      role="switch"
-                      :aria-checked="floatSpiritEnabled"
-                      aria-label="页面浮层知知"
-                      @click="toggleFloatSpirit"
-                    >
-                      <span class="switch-knob" />
-                    </button>
-                  </div>
-                  <p class="float-switch-hint">
-                    {{
-                      floatSpiritEnabled
-                        ? "学习台右下角已显示，可关掉避免两个形象同屏；课件和答疑页仍会保留小知知"
-                        : "学习台已隐藏浮层，只保留这一处形象；课件和答疑页仍会显示小知知"
-                    }}
-                  </p>
-                </div>
-              </template>
-            </AvatarPanel>
           </div>
         </template>
 
@@ -2891,6 +2826,10 @@ function runCoach(run) {
   font-weight: 850;
   margin: 0;
   line-height: 1.32;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
 }
 .h2 {
   font-size: 21px;
@@ -3465,10 +3404,8 @@ function runCoach(run) {
   white-space: nowrap;
 }
 .workspace-main {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
-  gap: 20px;
-  align-items: start;
+  display: block;
+  min-width: 0;
 }
 .lesson-card {
   padding: 27px;
@@ -3479,14 +3416,11 @@ function runCoach(run) {
   min-width: 0;
   max-width: 100%;
 }
-/* 学习台正文：卡片填满网格列（不再锁 724px —— 那会在卡片和右栏数字人之间
-   留出 216~362px 的空带）。超宽屏用 900px 上限防止单行过长；
-   1440 及以下正文 866px，不会触发该上限。 */
+/* 学习台已去掉右栏大数字人，正文可略宽；超宽屏仍设上限，避免单行过长 */
 @media (min-width: 1360px) {
-  /* 只保留模板中真实存在的容器；.lesson-top / .step-list 在新版 DOM 里已不存在 */
   .lesson-body,
   .coach-bar {
-    max-width: 900px;
+    max-width: 960px;
   }
 }
 .lesson-top {
@@ -3850,68 +3784,6 @@ function runCoach(run) {
   flex-direction: column;
   gap: 2px;
 }
-.avatar-panel {
-  position: sticky;
-  top: 100px;
-  min-width: 0;
-  /* P1：短视口（<620px 高）下让面板自己内部滚动，避免「停止」被切出屏幕 */
-  max-height: calc(100vh - 120px);
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-
-.float-switch {
-  margin-top: 10px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: #fafaff;
-  padding: 10px 11px;
-}
-.float-switch-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.float-switch-label {
-  font-size: 12.5px;
-  font-weight: 800;
-  color: #4b5470;
-}
-.float-switch-hint {
-  margin: 6px 0 0;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--muted);
-}
-.switch {
-  width: 38px;
-  height: 21px;
-  flex: none;
-  border: 0;
-  padding: 0;
-  border-radius: 999px;
-  background: #cfd4e6;
-  position: relative;
-  transition: background 0.18s ease;
-}
-.switch.on {
-  background: var(--primary);
-}
-.switch-knob {
-  position: absolute;
-  left: 2px;
-  top: 2px;
-  width: 17px;
-  height: 17px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(20, 28, 60, 0.22);
-  transition: transform 0.18s cubic-bezier(0.4, 0, 0.2, 1);
-}
-.switch.on .switch-knob {
-  transform: translateX(17px);
-}
 .quiz {
   background: #fbfbff;
   border: 1px solid #ebebf5;
@@ -4218,9 +4090,6 @@ function runCoach(run) {
   .topic-grid {
     grid-template-columns: 1fr;
   }
-  .avatar-panel {
-    position: static;
-  }
   /* P0：窄屏下让学习台卡片能收缩，不被内容 max-content 顶开 */
   .lesson-card,
   .lesson-body,
@@ -4522,13 +4391,8 @@ function runCoach(run) {
     text-overflow: ellipsis;
   }
   .workspace-main {
-    display: flex !important;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .workspace-main .avatar-panel {
-    order: -1;
-    padding: 12px;
+    display: block;
+    min-width: 0;
   }
   .lesson-card {
     padding: 16px 14px;

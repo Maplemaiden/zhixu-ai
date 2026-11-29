@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { api } from "../api";
 import { renderRichText } from "../utils/renderRichText";
+import HintTip from "./HintTip.vue";
 
 const props = defineProps({
   caseItem: { type: Object, default: null },
@@ -125,6 +126,27 @@ const storyTableKind = computed(() => {
   return "payoff";
 });
 const storyTableCaption = computed(() => play.value?.scene?.tableCaption || "情景数据");
+function quietTip(s) {
+  const t = String(s || "").trim();
+  if (!t) return "";
+  const guide =
+    /凭直觉|下一屏|这一屏先不|已记录你的选择|还可以改参数|数字以计算结果为准|先猜|先看清这件事|先看清眼前/;
+  const parts = t
+    .split(/(?<=[。；;])/)
+    .map((p) => p.replace(/^[，,]\s*/, "").trim())
+    .filter(Boolean)
+    .filter((p) => !guide.test(p));
+  let out = parts.join("").replace(/[，,；;：:]\s*$/g, "").trim();
+  if (out && !/[。！？.]$/.test(out)) out += "。";
+  return out;
+}
+const titleTip = computed(() => quietTip(props.caseItem?.intro));
+const questionTip = computed(() => quietTip(currentStoryQ.value?.hint));
+const meaningsTip = computed(() =>
+  (storyScene.value?.meanings || [])
+    .map((item) => `${item.label}：${item.text}`)
+    .join("\n")
+);
 const storyGuessNote = computed(
   () => play.value?.guessNote || play.value?.scene?.guessNote || "已记录你的选择。下一屏把计算结果给你看。"
 );
@@ -207,25 +229,6 @@ function flipOvershootText(best) {
   const to = flipSpec.value?.toBest || "目标方案";
   return `过了，现在是「${best}」。往回拖一点，会先经过${to}。`;
 }
-const lead = computed(() => {
-  if (isCaseMode.value) {
-    return props.canGoLab
-      ? "对照教材规则拆开本讲案例。要自己做一次决策，请到决策现场。"
-      : "对照教材规则拆开本讲案例。这里没有程序调参。";
-  }
-  if (isStoryLab.value) {
-    if (storyScreen.value === 1) {
-      return play.value?.scene?.lead || play.value?.lead || "先看清这件事和表里的数字，再凭直觉选。这一屏先不显示计算结果。";
-    }
-    if (inFlip.value) return flipSpec.value?.hint || "拖概率，看最优会不会变。";
-    if (storyShowParams.value) return play.value?.explain?.lead || "下面把计算拆开。还可以改参数，数字以计算结果为准。";
-    return play.value?.explain?.lead || "下面把计算拆开。数字以计算结果为准。";
-  }
-  if (inGuess.value) return "先选一个方案，再看计算结果。";
-  if (inFlip.value) return flipSpec.value?.hint || "拖概率，看最优会不会变。";
-  if (isPlayLab.value) return "结果已经算出来了。还可以改参数，或试试翻转。";
-  return "改参数看结果变。数字以计算结果为准；知知只负责解释。";
-});
 
 function signedNum(v) {
   const n = Number(v);
@@ -415,6 +418,18 @@ function clonePayload(p) {
   return JSON.parse(JSON.stringify(p || {}));
 }
 
+function fillCaseBrief(c = props.caseItem) {
+  if (!c) {
+    caseBrief.value = null;
+    return;
+  }
+  caseBrief.value = {
+    title: c.title,
+    panel: payloadAsPanel(c),
+    takeaway: c.takeaway || "",
+  };
+}
+
 function resetDraftFromCase() {
   computeSeq += 1;
   explainSeq += 1;
@@ -444,6 +459,12 @@ function resetDraftFromCase() {
     flipTimer = 0;
   }
   if (!c) {
+    draft.value = null;
+    return;
+  }
+  const walkthrough = props.mode === "case" || (!props.mode && !c.computeKind);
+  if (walkthrough) {
+    fillCaseBrief(c);
     draft.value = null;
     return;
   }
@@ -950,23 +971,6 @@ function onCriterionChange() {
   }
 }
 
-function expandWalkthrough() {
-  const c = props.caseItem;
-  if (!c) return;
-  if (caseBrief.value) {
-    caseBrief.value = null;
-    return;
-  }
-  caseBrief.value = {
-    title: c.title,
-    panel: payloadAsPanel(c),
-    takeaway: c.takeaway || "",
-  };
-  emit("speak", [
-    ...(c.speak || [c.title, c.intro]),
-    c.takeaway || "案例讲完了。可以去决策现场自己选一次，或去做小测答疑。",
-  ]);
-}
 
 function resultSummary(res, label) {
   if (!res) return `${label}：暂无`;
@@ -1054,40 +1058,21 @@ watch(
 <template>
   <div class="case-lab">
     <h2>{{ heading }}</h2>
-    <p class="lab-lead">{{ lead }}</p>
 
     <div v-if="!hasLab" class="lab-empty">
       <p>本讲暂无案例。</p>
-      <p class="tiny">可以回到讲解继续学习，或去做小测答疑。</p>
     </div>
 
     <template v-else>
       <div class="lab-case-head">
         <div>
           <div class="case-title-row">
-            <span class="case-kind-badge" :class="isWalkthrough ? 'walkthrough' : 'compute'">
-              {{
-                isWalkthrough
-                  ? "案例说明"
-                  : isStoryLab
-                    ? storyScreen === 1
-                      ? "情景"
-                      : inFlip
-                        ? "翻转"
-                        : "讲解"
-                    : isPlayLab
-                      ? inGuess
-                        ? "先猜后揭"
-                        : inFlip
-                          ? "翻转挑战"
-                          : "数值实验"
-                      : "数值实验"
-              }}
-            </span>
             <span v-if="totalCases > 1" class="case-pos-tag">{{ currentCasePos }} / {{ totalCases }}</span>
-            <div class="case-title">{{ caseItem.title }}</div>
+            <div class="case-title">
+              {{ caseItem.title }}
+              <HintTip :text="titleTip" />
+            </div>
           </div>
-          <div class="tiny" style="margin-top: 5px">{{ caseItem.intro }}</div>
         </div>
         <button
           v-if="totalCases > 1"
@@ -1115,33 +1100,16 @@ watch(
         </button>
       </div>
 
-      <!-- walkthrough -->
+      <!-- walkthrough：进页即展开 -->
       <template v-if="isWalkthrough">
-        <div class="walkthrough-notice">
-          <p class="tiny" style="margin: 0">
-            这里只对照教材规则与情景，不改参数。有决策现场的讲，可以再去自己选一次。
-          </p>
-          <button
-            v-if="canGoLab"
-            class="linkish"
-            type="button"
-            @click="emit('go-lab', caseItem?.id)"
-          >
-            去决策现场选一次 →
-          </button>
-        </div>
-        <button
-          class="btn"
-          :class="{ 'btn-primary': !caseBrief }"
-          type="button"
-          @click="expandWalkthrough"
-        >
-          {{ caseBrief ? "收起案例" : "展开案例" }}
-        </button>
-        <div v-if="caseBrief" class="concept-box" style="margin-top: 12px">
-          <h4>案例拆解</h4>
+        <div v-if="caseBrief" class="concept-box" style="margin-top: 4px">
           <p v-if="caseBrief.takeaway">要点：<b>{{ caseBrief.takeaway }}</b></p>
           <div class="panel-md" v-html="renderRichText(caseBrief.panel, { math: true })" />
+        </div>
+        <div v-if="canGoLab" class="lab-actions">
+          <button class="linkish" type="button" @click="emit('go-lab', caseItem?.id)">
+            去决策现场 →
+          </button>
         </div>
       </template>
 
@@ -1169,13 +1137,10 @@ watch(
 
         <section v-if="storyScreen === 1" class="story-screen" aria-label="看清再拍板">
           <p class="story-setting">{{ storyScene?.setting }}</p>
-          <div class="story-meanings">
-            <article v-for="item in storyScene?.meanings || []" :key="item.label" class="story-meaning">
-              <h3>{{ item.label }}</h3>
-              <p>{{ item.text }}</p>
-            </article>
+          <div class="lab-sub">
+            {{ storyTableCaption }}
+            <HintTip :text="meaningsTip" />
           </div>
-          <div class="lab-sub">{{ storyTableCaption }}</div>
           <table v-if="storyTableKind === 'payoff'" class="lab-table story-table">
             <thead>
               <tr>
@@ -1334,22 +1299,25 @@ watch(
           </table>
           <p v-if="storyQCount > 1" class="tiny story-q-pos">第 {{ storyQIndex + 1 }} / {{ storyQCount }} 问</p>
           <div class="story-q">
-            <h3>{{ currentStoryQ?.prompt }}</h3>
-            <p class="tiny">{{ currentStoryQ?.hint }}</p>
-            <div class="guess-row">
+            <h3>
+              {{ currentStoryQ?.prompt }}
+              <HintTip :text="questionTip" />
+            </h3>
+            <div class="guess-row" role="group" :aria-label="currentStoryQ?.prompt || '选择方案'">
               <button
                 v-for="name in storyChoices"
                 :key="'sq-' + name"
-                class="btn guess-btn"
-                :class="{ 'btn-primary': storyCurrentAnswer === name }"
+                class="guess-btn"
+                :class="{ selected: storyCurrentAnswer === name }"
                 type="button"
                 @click="pickStoryChoice(name)"
               >
-                {{ name }}
+                <span class="guess-radio" aria-hidden="true" />
+                <span class="guess-label">{{ name }}</span>
               </button>
             </div>
             <p
-              v-if="storyFeedback"
+              v-if="storyFeedback && !currentStoryQ?.isGuess"
               class="story-feedback"
               :class="{
                 hit: currentStoryQ?.answer && storyCurrentAnswer === currentStoryQ.answer,
@@ -1407,7 +1375,6 @@ watch(
           <ul v-if="storyExplain?.points?.length" class="story-points">
             <li v-for="(pt, i) in storyExplain.points" :key="'sp-' + i">{{ pt }}</li>
           </ul>
-          <p v-if="storyShowParams" class="tiny" style="margin: 0 0 12px">下面可以改参数再算。数字以计算结果为准。</p>
           <div v-if="storyShowParams" class="lab-actions" style="margin: 0 0 12px">
             <button class="btn" type="button" @click="restartStory">重来一遍</button>
           </div>
@@ -1831,16 +1798,18 @@ watch(
 
               <div v-if="inGuess" class="guess-block">
                 <div class="lab-sub">你认为最优方案是？</div>
-                <div class="guess-row">
+                <div class="guess-row" role="group" aria-label="你认为最优方案是？">
                   <button
                     v-for="name in draft.alternatives"
                     :key="'g-' + name"
-                    class="btn guess-btn"
+                    class="guess-btn"
+                    :class="{ selected: guessPick === name }"
                     type="button"
                     :disabled="loading || !canCompute"
                     @click="pickGuess(name)"
                   >
-                    {{ name }}
+                    <span class="guess-radio" aria-hidden="true" />
+                    <span class="guess-label">{{ name }}</span>
                   </button>
                 </div>
               </div>
@@ -1994,12 +1963,6 @@ watch(
   margin: 0 0 8px;
   font-size: 22px;
 }
-.lab-lead {
-  margin: 0 0 18px;
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.6;
-}
 .lab-empty {
   padding: 18px;
   border: 1px dashed #e4e6f0;
@@ -2020,28 +1983,16 @@ watch(
   flex-wrap: wrap;
   gap: 8px;
 }
-.case-kind-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 750;
-}
-.case-kind-badge.compute {
-  background: #ede9ff;
-  color: #4f42c2;
-}
-.case-kind-badge.walkthrough {
-  background: #eef3f9;
-  color: #4b5875;
-}
 .case-pos-tag {
   font-size: 11px;
   font-weight: 700;
   color: var(--muted);
 }
 .case-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
   font-weight: 800;
   font-size: 15px;
   color: var(--ink);
@@ -2085,18 +2036,6 @@ watch(
 .case-pill.active .case-pill-tag {
   background: #dfd9ff;
   color: #4236b3;
-}
-.walkthrough-notice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 10px 12px;
-  margin-bottom: 12px;
-  border: 1px solid #e4e7f2;
-  border-radius: 12px;
-  background: #f8f9fd;
 }
 .lab-note {
   margin: 0 0 12px;
@@ -2166,6 +2105,10 @@ watch(
   margin-bottom: 12px;
 }
 .lab-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
   font-size: 12px;
   font-weight: 750;
   color: #686f84;
@@ -2501,6 +2444,10 @@ watch(
   margin: 12px 0 6px;
 }
 .story-q h3 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
   margin: 0 0 6px;
   font-size: 16px;
   color: var(--ink);
@@ -2609,12 +2556,76 @@ watch(
   margin-top: 12px;
 }
 .guess-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
 }
 .guess-btn {
-  flex: 1 1 120px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 14px 16px;
+  border: 1.5px solid #c8cee3;
+  border-radius: 14px;
+  background: #fff;
+  color: #2f3650;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 750;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 1px 0 rgba(35, 42, 70, 0.04);
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    box-shadow 0.15s ease,
+    color 0.15s ease;
+}
+.guess-btn:hover:not(:disabled) {
+  border-color: #8b7de8;
+  background: #f7f5ff;
+  box-shadow: 0 4px 14px rgba(79, 66, 194, 0.12);
+}
+.guess-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.guess-btn.selected {
+  border-color: var(--primary);
+  background: #f0edff;
+  color: #3f35a6;
+  box-shadow: 0 0 0 1px var(--primary), 0 4px 14px rgba(79, 66, 194, 0.14);
+}
+.guess-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.guess-radio {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border: 1.5px solid #aeb5cd;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: inset 0 0 0 0 var(--primary);
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease,
+    background-color 0.15s ease;
+}
+.guess-btn:hover:not(:disabled) .guess-radio {
+  border-color: #8b7de8;
+}
+.guess-btn.selected .guess-radio {
+  border-color: var(--primary);
+  background: var(--primary);
+  box-shadow: inset 0 0 0 3.5px #fff;
+}
+.guess-label {
+  flex: 1;
+  line-height: 1.35;
 }
 .guess-verdict {
   margin-bottom: 10px;
