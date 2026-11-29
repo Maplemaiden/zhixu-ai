@@ -155,7 +155,7 @@ async function submit() {
 
       <h1>课后跟着知知，把决策课学成能追问的过程。</h1>
       <p class="story-lead">
-        按讲听讲解、进实验台验算、做题追问，都在同一套学习台里。数字由程序算，知知只负责把步骤讲清楚。
+        按讲听讲解、进决策现场拍板、做题追问，都在同一套学习台里。数字由程序算，知知只负责把步骤讲清楚。
       </p>
 
       <ul class="story-points">
@@ -169,7 +169,7 @@ async function submit() {
         <li>
           <span class="pt-icon">02</span>
           <div>
-            <b>实验台改参数看结果</b>
+            <b>决策现场：你来拍板</b>
             <span>期望值、不确定型、多属性排序都走 Solver，不口算。</span>
           </div>
         </li>

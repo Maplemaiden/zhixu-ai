@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field
 
 from app.services import llm, rag
 from app.services.classify import classify_question
-from app.services.lesson_reading import get_lesson_reading
+from app.services.lesson_reading import get_lesson_reading, method_id_for_source
 from app.services.step_cards import (
     SECTION_LABELS,
     format_card_for_prompt,
@@ -21,7 +21,7 @@ class ChatTurn(BaseModel):
 class AskBody(BaseModel):
     question: str = Field(..., min_length=1, max_length=2000)
     method_id: str = "expected_value"
-    section: int | None = Field(default=None, ge=0, le=2)
+    section: int | None = Field(default=None, ge=0, le=3)
     section_label: str | None = None
     history: list[ChatTurn] = Field(default_factory=list)
 
@@ -64,14 +64,14 @@ def _build_system(card: dict | None, section: int | None, section_label: str | N
         "资料检索不足时：先用步骤卡能回答的部分（符号表、标准步骤、公式），再说明缺哪段教材细节；不要整段空拒。",
         "不要编造课程资料中没有的数值；回答末尾列出引用的来源文件名。",
     ]
-    if label == "实验台":
+    if label in ("决策现场", "实验台"):
         parts.append(
-            "学生正在实验台：若问题中附带「调整前/调整后」程序验算结果，"
+            "学生正在决策现场：若问题中附带「调整前/调整后」程序验算结果，"
             "解释时必须原样引用这些数字与最优方案，禁止重新口算或改写。"
         )
     elif label == "案例" or section == 1:
         parts.append(
-            "学生正在看本讲案例：结合案例要素与教材规则讲解；"
+            "学生正在看本讲案例说明：结合案例要素与教材规则讲解；"
             "不要编造未给出的数值，也不要假装这里有程序调参。"
         )
     if card:
@@ -126,8 +126,19 @@ def ask(body: AskBody):
     )
 
     answer = llm.chat(msgs)
+
+    def _source_item(h: dict) -> dict:
+        text = str(h.get("text") or "")
+        snippet = " ".join(text.split())[:140]
+        return {
+            "source": h["source"],
+            "title": h["title"],
+            "method_id": method_id_for_source(h.get("source") or ""),
+            "snippet": snippet,
+        }
+
     return {
         "answer": answer,
-        "sources": [{"source": h["source"], "title": h["title"]} for h in hits],
+        "sources": [_source_item(h) for h in hits],
         "step_card": card,
     }

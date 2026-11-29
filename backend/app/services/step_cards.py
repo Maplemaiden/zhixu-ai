@@ -170,8 +170,9 @@ STEP_CARDS.update(FINE_STEP_CARDS)
 
 SECTION_LABELS = {
     0: "讲解",
-    1: "案例",  # 有 Solver 的讲由前端传 section_label=实验台
-    2: "做题答疑",
+    1: "案例",
+    2: "决策现场",  # 无 Solver 的讲，前端会把第 3 段标成「做题答疑」
+    3: "做题答疑",
 }
 
 

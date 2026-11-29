@@ -40,6 +40,7 @@ const search = ref("");
 const activeTopicId = ref("lecture_ch2");
 const section = ref(0);
 const caseIndex = ref(0);
+const labIndex = ref(0);
 const labSessionNonce = ref(0);
 const reviewTab = ref("summary");
 const topicNotes = ref([]);
@@ -195,7 +196,7 @@ const methodHints = {
     goal: "学完后，你应能说明期望值准则的前提，并按期望损益值选优。",
     formulaLabel: "期望值（示意）",
     formula: "E(aᵢ) = Σ payoffsᵢⱼ × pⱼ",
-    casePill: "模拟数据 · 后端真实执行期望值演算",
+    casePill: "教材例3-1 / 例3-6 · 后端按原表验算",
     askDemo: "期望值准则的前提是什么？",
     askSymbols: "期望值准则里 E、θ、p、a 分别表示什么？标准公式怎么写？",
   },
@@ -203,7 +204,7 @@ const methodHints = {
     goal: "学完后，你应能识别决策点与状态点，并说明从右向左回推剪枝的思路。",
     formulaLabel: "决策树回推（示意）",
     formula: "E(状态点) = Σ 结果值 × 概率；决策点取最优枝",
-    casePill: "单阶段树 · 用等价收益表做期望值回推验算",
+    casePill: "教材例3-6 · 十年净收益等价表做剪枝验算",
     askDemo: "决策树里方框和圆圈分别表示什么？",
     askSymbols: "决策树中决策点、状态点与节点期望值 E 怎么对应？回推公式怎么写？",
   },
@@ -220,7 +221,7 @@ const methodHints = {
     formulaLabel: "五大准则怎么选（收益型）",
     formula:
       "乐观：看每个方案的最好结果，再选其中最好的那个方案\n悲观：看每个方案的最差结果，再选其中最好的那个方案\n折中：把最好与最差按系数α加权后比较\n等概率：假定各状态一样可能，取平均后比较\n后悔值：先算相对最优的后悔，再选「最大后悔」最小的方案",
-    casePill: "无概率 · 后端按所选准则程序验算",
+    casePill: "教材生产线贯穿例 · 同一张表换五准则",
     askDemo: "不确定型决策的乐观准则和悲观准则有何不同？",
     askSymbols: "不确定型五准则里 α、后悔值 R 是什么？各准则指标怎么表示？",
   },
@@ -275,23 +276,40 @@ const pendingSection = ref(null);
 const heroArtEl = ref(null);
 const heroZhizhiInView = ref(true);
 let heroObserver = null;
-/** 课件页口播状态（供浮层知知同步） */
+/** 课件页 / 答疑空间口播状态（供浮层知知同步） */
 const pptRef = ref(null);
 const classroomSpeaking = ref(false);
 const classroomPaused = ref(false);
 const classroomLine = ref("");
+const qaSpeaking = ref(false);
+const qaPaused = ref(false);
+const qaLine = ref("");
 
-const QUIZ_SECTION = 2;
-const LAB_SECTION = 1;
-function clampSection(i) {
-  return Math.max(0, Math.min(QUIZ_SECTION, Number(i) || 0));
+const CASE_SECTION = 1;
+function topicHasComputeLab(topicId = activeTopicId.value) {
+  const hit = findTopic(topicId) || resolveTopicRef(topicId);
+  const t = hit?.topic;
+  const id = t?.casesId || t?.methodId;
+  return (casesFor(id) || []).some((c) => !!c.computeKind);
+}
+function quizSectionFor(topicId = activeTopicId.value) {
+  return topicHasComputeLab(topicId) ? 3 : 2;
+}
+function labSectionFor(topicId = activeTopicId.value) {
+  return topicHasComputeLab(topicId) ? 2 : -1;
+}
+function clampSection(i, topicId = activeTopicId.value) {
+  return Math.max(0, Math.min(quizSectionFor(topicId), Number(i) || 0));
 }
 function persistLesson(topicId, sec = section.value, extra = {}) {
-  const s = clampSection(sec);
+  const s = clampSection(sec, topicId);
+  const quiz = quizSectionFor(topicId);
+  const lab = labSectionFor(topicId);
   saveProgress(topicId, {
     section: s,
-    lessonMode: s >= QUIZ_SECTION ? "practice" : s === LAB_SECTION ? "lab" : "teach",
+    lessonMode: s >= quiz ? "practice" : s === lab ? "lab" : s === CASE_SECTION ? "case" : "teach",
     caseIndex: caseIndex.value,
+    labIndex: labIndex.value,
     ...extra,
   });
 }
@@ -312,7 +330,9 @@ function lectureProgress(topicId) {
   if (!p) return 0;
   const answered = Math.max(0, Number(p.answered) || 0);
   const total = Math.max(1, Number(p.quizTotal) || 8);
-  const base = p.section >= QUIZ_SECTION ? 20 : p.section >= LAB_SECTION ? 15 : 10;
+  const quiz = quizSectionFor(topicId);
+  const lab = labSectionFor(topicId);
+  const base = p.section >= quiz ? 20 : p.section === lab ? 15 : p.section >= CASE_SECTION ? 12 : 10;
   if (answered <= 0) return base;
   return Math.min(100, Math.round(base + (answered / total) * (100 - base)));
 }
@@ -343,16 +363,35 @@ const bankId = computed(() => current.value?.topic?.bankId || methodId.value);
 const casesId = computed(() => current.value?.topic?.casesId || methodId.value);
 const hint = computed(() => methodHints[methodId.value] || defaultHint);
 const topicCases = computed(() => casesFor(casesId.value));
-const activeCase = computed(() => {
-  const list = topicCases.value;
+const walkthroughCases = computed(() => (topicCases.value || []).filter((c) => !c.computeKind));
+const labCases = computed(() => (topicCases.value || []).filter((c) => !!c.computeKind));
+/** 有对照文案用对照；没有则把实验情景当只读案例，避免空段 */
+const storyCases = computed(() =>
+  walkthroughCases.value.length ? walkthroughCases.value : labCases.value
+);
+const activeStory = computed(() => {
+  const list = storyCases.value;
   if (!list.length) return null;
   return list[caseIndex.value % list.length];
 });
-const isWalkthroughCase = computed(() => !!activeCase.value && !activeCase.value.computeKind);
-/** 只有挂了 Solver 的讲才叫实验台，其余叫案例 */
-const hasComputeLab = computed(() => (topicCases.value || []).some((c) => !!c.computeKind));
-const labPartName = computed(() => (hasComputeLab.value ? "实验台" : "案例"));
-const lessonParts = computed(() => ["讲解", labPartName.value, "做题答疑"]);
+const activeLab = computed(() => {
+  const list = labCases.value;
+  if (!list.length) return null;
+  return list[labIndex.value % list.length];
+});
+const hasComputeLab = computed(() => labCases.value.length > 0);
+const CASE_PART = "案例";
+const lessonParts = computed(() =>
+  hasComputeLab.value ? ["讲解", CASE_PART, "决策现场", "做题答疑"] : ["讲解", CASE_PART, "做题答疑"]
+);
+const labSectionIndex = computed(() => labSectionFor());
+const quizSectionIndex = computed(() => quizSectionFor());
+const activeCase = computed(() =>
+  section.value === labSectionIndex.value ? activeLab.value : activeStory.value
+);
+const isWalkthroughCase = computed(
+  () => section.value === CASE_SECTION || (!!activeCase.value && !activeCase.value.computeKind)
+);
 /** 导入/步骤叙事：只用本知识点步骤卡；不再回退整讲叙事（避免六要素口诀串台） */
 const overviewStory = computed(() => {
   const fromApi = stepCard.value?.intro_story;
@@ -511,34 +550,53 @@ const sessionLabel = computed(() => {
 });
 const coach = computed(() => {
   const title = current.value?.topic?.title || "本知识点";
-  const labName = labPartName.value;
-  const backLab = { label: `返回${labName}`, run: "lab" };
+  const backCase = { label: "返回案例", run: "case" };
+  const backLab = hasComputeLab.value
+    ? { label: "返回决策现场", run: "lab" }
+    : backCase;
   if (section.value === 0) {
     return {
       now: `正在学：${title} · 讲解`,
       tip: stepCard.value?.source
         ? `来源：${stepCard.value.source}`
         : hasComputeLab.value
-          ? "先听讲解，再进实验台调参验算。"
+          ? "先听讲解，再看案例，然后进决策现场自己选一次。"
           : "先听讲解，再看本讲案例对照。",
-      primary: { label: `进入${labName}`, run: "lab" },
+      primary: { label: "进入案例", run: "case" },
       secondary: [
         { label: "听本讲口播", run: "play" },
+        ...(hasComputeLab.value ? [{ label: "去决策现场", run: "lab" }] : []),
         { label: "去做小测答疑", run: "practice" },
       ],
     };
   }
-  if (section.value === LAB_SECTION) {
+  if (section.value === CASE_SECTION) {
     return {
-      now: `正在学：${title} · ${labName}`,
-      tip: hasComputeLab.value
-        ? activeCase.value?.computeKind === "madm"
-          ? "改权重或换方法后点计算；数字只信程序结果，再让知知解释变化。"
-          : "改概率或收益后点计算；数字只信程序结果，再让知知解释变化。"
-        : "展开案例对照教材规则；这里没有程序调参。",
-      primary: { label: "去做小测答疑", run: "practice" },
+      now: `正在学：${title} · 案例`,
+      tip: "展开案例对照教材规则。有决策现场的讲，对照说明和自己选一次是分开的。",
+      primary: hasComputeLab.value
+        ? { label: "进入决策现场", run: "lab" }
+        : { label: "去做小测答疑", run: "practice" },
       secondary: [
         { label: "返回讲解", run: "teach" },
+        { label: "听本段口播", run: "play" },
+      ],
+    };
+  }
+  if (section.value === labSectionIndex.value) {
+    return {
+      now: `正在学：${title} · 决策现场`,
+      tip:
+        activeLab.value?.play?.story
+          ? activeLab.value.play.scene?.lead || "先看清情景和数字，再选一个；下一屏再看怎么算。"
+          : activeLab.value?.play?.guessFirst
+          ? "先选一个方案，再看计算结果；有的现场还可以拖概率，看最优会不会变。"
+          : activeLab.value?.computeKind === "madm"
+            ? "改权重或换方法后点计算；数字以计算结果为准，再让知知解释变化。"
+            : "改概率或收益后点计算；数字以计算结果为准，再让知知解释变化。",
+      primary: { label: "去做小测答疑", run: "practice" },
+      secondary: [
+        { label: "返回案例", run: "case" },
         { label: "听本段口播", run: "play" },
       ],
     };
@@ -594,7 +652,7 @@ const caseAskPreset = computed(() => {
 
 const askSuggestions = computed(() => {
   const base = [hint.value.askDemo, hint.value.askSymbols, "风险型决策和不确定型决策有什么区别？"];
-  if (section.value === QUIZ_SECTION && caseAskPreset.value) {
+  if (section.value === quizSectionIndex.value && caseAskPreset.value) {
     return [caseAskPreset.value, ...base.filter((q) => q !== caseAskPreset.value)];
   }
   return base;
@@ -706,6 +764,7 @@ function clearTransientSessionState() {
   labSessionNonce.value += 1;
   section.value = 0;
   caseIndex.value = 0;
+  labIndex.value = 0;
   quizIndex.value = 0;
   quizDone.value = false;
   quizHint.value = "";
@@ -775,15 +834,30 @@ function toggleFloatSpirit() {
 }
 
 const spiritFloatVisible = computed(() => {
+  // 口播主场：课件、答疑必须有小知知，不受学习台「关掉浮层」开关影响
+  if (view.value === "classroom" || view.value === "qa") return true;
   if (!floatSpiritEnabled.value) return false;
-  // 全屏答疑空间：右侧已有目录，不再叠浮层
-  if (view.value === "qa") return false;
   // 目录是索引页：浮层会压住卡片右下角主按钮，且此页无需就地提问
   if (view.value === "catalog") return false;
-  // 课件页保留可展开知知（口播同步 + 就地追问）；可拖开避开缩略图条
   // 首页大知知还在视口时不重复出现
   if (view.value === "home" && heroZhizhiInView.value) return false;
   return true;
+});
+
+const spiritExternalSpeaking = computed(() => {
+  if (view.value === "classroom") return classroomSpeaking.value;
+  if (view.value === "qa") return qaSpeaking.value;
+  return speaking.value;
+});
+const spiritExternalPaused = computed(() => {
+  if (view.value === "classroom") return classroomPaused.value;
+  if (view.value === "qa") return qaPaused.value;
+  return paused.value;
+});
+const spiritExternalLine = computed(() => {
+  if (view.value === "classroom") return classroomLine.value;
+  if (view.value === "qa") return qaLine.value;
+  return currentLine.value;
 });
 
 function onClassroomSpeech({ speaking: sp, paused: pa, line } = {}) {
@@ -792,12 +866,25 @@ function onClassroomSpeech({ speaking: sp, paused: pa, line } = {}) {
   classroomLine.value = line || "";
 }
 
+function onQaSpeech({ speaking: sp, paused: pa, line } = {}) {
+  qaSpeaking.value = !!sp;
+  qaPaused.value = !!pa;
+  qaLine.value = line || "";
+}
+
 function stopSpiritExternal() {
   if (view.value === "classroom") {
     pptRef.value?.stopAll?.();
     classroomSpeaking.value = false;
     classroomPaused.value = false;
     classroomLine.value = "";
+    return;
+  }
+  if (view.value === "qa") {
+    askSpaceRef.value?.stopSpeech?.();
+    qaSpeaking.value = false;
+    qaPaused.value = false;
+    qaLine.value = "";
     return;
   }
   stop();
@@ -832,7 +919,7 @@ function applyStateFromHash() {
     const head = parts[0];
     if (head === "lesson") {
       const tid = resolveReadyTopicId(parts[1] || store.lastTopicId);
-      const sec = parts[2] != null ? clampSection(parts[2]) : 0;
+      const sec = parts[2] != null ? clampSection(parts[2], tid) : 0;
       openTopic(tid, { section: sec });
     } else if (head === "classroom" && parts[1] && hasLectureDeck(parts[1])) {
       openClassroom(parts[1]);
@@ -903,6 +990,7 @@ watch(activeTopicId, async () => {
   pendingSection.value = null;
 
   caseIndex.value = 0;
+  labIndex.value = 0;
   quizIndex.value = 0;
   quizChoice.value = null;
   quizChecked.value = false;
@@ -924,7 +1012,7 @@ watch(activeTopicId, async () => {
   stop();
 
   section.value = desired;
-  askOpen.value = desired === QUIZ_SECTION;
+  askOpen.value = desired === quizSectionIndex.value;
   if (!pendingScrollNote.value) scrollLessonTop();
   syncHashFromState();
 
@@ -933,7 +1021,7 @@ watch(activeTopicId, async () => {
 
   restoreTopicProgress();
   if (section.value === desired) {
-    askOpen.value = desired === QUIZ_SECTION;
+    askOpen.value = desired === quizSectionIndex.value;
     persistLesson(activeTopicId.value, desired);
   }
   if (pendingScrollNote.value) scrollToPendingNote();
@@ -979,8 +1067,10 @@ function restoreTopicProgress() {
   const p = store.progress[activeTopicId.value];
   if (p) {
     caseIndex.value = p.caseIndex ?? 0;
+    labIndex.value = p.labIndex ?? 0;
   } else {
     caseIndex.value = 0;
+    labIndex.value = 0;
   }
 }
 
@@ -1060,11 +1150,11 @@ function openTopic(id, opts = {}) {
   const topicId = hit?.topic?.id || resolveReadyTopicId(id);
   const same = activeTopicId.value === topicId;
   store.lastTopicId = topicId;
-  if (opts.ask) pendingSection.value = QUIZ_SECTION;
-  else if (opts.section != null) pendingSection.value = clampSection(opts.section);
+  if (opts.ask) pendingSection.value = quizSectionFor(topicId);
+  else if (opts.section != null) pendingSection.value = clampSection(opts.section, topicId);
   else if (opts.resume) {
     const prev = store.progress[topicId];
-    pendingSection.value = clampSection(prev?.section ?? 0);
+    pendingSection.value = clampSection(prev?.section ?? 0, topicId);
   } else pendingSection.value = 0;
   askOpen.value = !!opts.ask;
   if (opts.question) {
@@ -1074,13 +1164,16 @@ function openTopic(id, opts = {}) {
   activeTopicId.value = topicId;
   view.value = "lesson";
   if (same) {
-    section.value = clampSection(pendingSection.value);
+    section.value = clampSection(pendingSection.value, topicId);
     pendingSection.value = null;
-    if (section.value === QUIZ_SECTION) askOpen.value = true;
+    if (section.value === quizSectionIndex.value) askOpen.value = true;
     persistLesson(topicId);
     if (!opts.skipScrollTop) scrollLessonTop();
   } else {
-    persistLesson(topicId, askOpen.value ? QUIZ_SECTION : clampSection(opts.section ?? 0));
+    persistLesson(
+      topicId,
+      askOpen.value ? quizSectionFor(topicId) : clampSection(opts.section ?? 0, topicId)
+    );
   }
 }
 function useAskSuggestion(q) {
@@ -1096,9 +1189,9 @@ function useAskSuggestion(q) {
 function openAsk(preset) {
   if (preset) question.value = preset;
   const id = resolveReadyTopicId(store.lastTopicId || activeTopicId.value || "lecture_ch2");
-  if (view.value !== "lesson") openTopic(id, { section: QUIZ_SECTION, ask: true });
+  if (view.value !== "lesson") openTopic(id, { section: quizSectionFor(id), ask: true });
   else {
-    if (section.value !== QUIZ_SECTION) gotoSection(QUIZ_SECTION, { speak: false });
+    if (section.value !== quizSectionIndex.value) gotoSection(quizSectionIndex.value, { speak: false });
     askOpen.value = true;
   }
   // P2：点了「课中追问」要把提问框带到眼前并聚焦，否则用户以为没反应
@@ -1113,7 +1206,7 @@ function openAsk(preset) {
 }
 function gotoSection(i, { speak = true } = {}) {
   section.value = clampSection(i);
-  askOpen.value = section.value === QUIZ_SECTION;
+  askOpen.value = section.value === quizSectionIndex.value;
   scrollLessonTop();
   if (speak) playSection();
 }
@@ -1146,27 +1239,42 @@ function sectionSpeech() {
     }
     lines.push(
       hasComputeLab.value
-        ? "讲解结束后，可以进入实验台调参验算，再去做小测答疑。"
+        ? "讲解结束后，可以先看案例说明，再进决策现场自己选一次，然后去做小测答疑。"
         : "讲解结束后，可以进入案例对照教材规则，再去做小测答疑。"
     );
     return lines;
   }
-  if (section.value === LAB_SECTION) {
-    const c = activeCase.value;
-    const lines = hasComputeLab.value
-      ? [`现在进入实验台，用程序验算巩固「${t.title}」。`]
-      : [`现在进入案例，对照教材规则巩固「${t.title}」。`];
+  if (section.value === CASE_SECTION) {
+    const c = activeStory.value;
+    const lines = [`现在进入案例，对照教材规则巩固「${t.title}」。`];
     if (c) {
       lines.push(c.title, c.intro);
-      if (c.computeKind === "madm") {
-        lines.push("你可以改属性权重，或在加权和、加权积、TOPSIS 之间切换，看排序会不会变。数字只信程序结果。");
-      } else if (c.computeKind) {
-        lines.push("你可以改概率或收益，点计算看最优方案会不会变。数字只信程序结果。");
-      } else {
-        lines.push("本案例以规则对照为主，可先展开案例拆解。");
-      }
+      lines.push("本段只做案例说明，不改参数。");
+      if (hasComputeLab.value) lines.push("看完说明后，可以去决策现场自己做一次决策。");
     } else {
       lines.push("本讲暂无案例，可以回到讲解或去做小测。");
+    }
+    return lines;
+  }
+  if (section.value === labSectionIndex.value) {
+    const c = activeLab.value;
+    const lines = [`现在进入决策现场。先看清眼前的情景，再选一个方案。正在学「${t.title}」。`];
+    if (c) {
+      lines.push(c.title, c.intro);
+      if (c.play?.story) {
+        lines.push(
+          c.play.scene?.setting || "这里分两屏：先看清情景和数字再选，再看怎么算。",
+          "先凭直觉选一个；下一屏的数字以计算结果为准。"
+        );
+      } else if (c.play?.guessFirst) {
+        lines.push("先选一个方案，再看计算结果。有的现场还可以拖概率，看最优会不会变。");
+      } else if (c.computeKind === "madm") {
+        lines.push("你可以改属性权重，或在加权和、加权积、TOPSIS 之间切换，看排序会不会变。数字以计算结果为准。");
+      } else {
+        lines.push("你可以改概率或收益，点计算看最优方案会不会变。数字以计算结果为准。");
+      }
+    } else {
+      lines.push("本讲暂无决策现场，可以回到案例或去做小测。");
     }
     return lines;
   }
@@ -1189,23 +1297,40 @@ function prevSection() {
   if (section.value > 0) gotoSection(section.value - 1);
 }
 function nextSection() {
-  if (section.value < QUIZ_SECTION) gotoSection(section.value + 1);
+  if (section.value < quizSectionIndex.value) gotoSection(section.value + 1);
 }
-function changeCase() {
-  caseIndex.value = (caseIndex.value + 1) % Math.max(topicCases.value.length, 1);
-  computeResult.value = null;
+function changeStoryCase() {
+  caseIndex.value = (caseIndex.value + 1) % Math.max(storyCases.value.length, 1);
   caseBrief.value = null;
-  computeError.value = "";
 }
-function selectCase(idx) {
-  const n = topicCases.value.length;
+function selectStoryCase(idx) {
+  const n = storyCases.value.length;
   if (!n) return;
   const target = Number(idx);
   if (!Number.isInteger(target) || target < 0 || target >= n) return;
   caseIndex.value = target;
+  caseBrief.value = null;
+}
+function changeLabCase() {
+  labIndex.value = (labIndex.value + 1) % Math.max(labCases.value.length, 1);
   computeResult.value = null;
   caseBrief.value = null;
   computeError.value = "";
+}
+function selectLabCase(idx) {
+  const n = labCases.value.length;
+  if (!n) return;
+  const target = Number(idx);
+  if (!Number.isInteger(target) || target < 0 || target >= n) return;
+  labIndex.value = target;
+  computeResult.value = null;
+  caseBrief.value = null;
+  computeError.value = "";
+}
+function goLabFromCase(caseId) {
+  const i = labCases.value.findIndex((c) => c.id === caseId);
+  if (i >= 0) labIndex.value = i;
+  gotoSection(labSectionIndex.value, { speak: false });
 }
 
 function onLabSpeak(lines) {
@@ -1380,22 +1505,31 @@ function openWrongReteach(w) {
 }
 
 function sectionAskPreset() {
-  if (section.value === QUIZ_SECTION && currentQuiz.value) {
+  if (section.value === quizSectionIndex.value && currentQuiz.value) {
     return `请按教材步骤讲这道题：${currentQuiz.value.question}`;
   }
-  if (section.value === LAB_SECTION && activeCase.value) return caseAskPreset.value;
+  if (
+    (section.value === CASE_SECTION || section.value === labSectionIndex.value) &&
+    activeCase.value
+  ) {
+    return caseAskPreset.value;
+  }
   if (activeCase.value && (caseBrief.value || computeResult.value)) return caseAskPreset.value;
   return hint.value.askDemo;
 }
 
 function runCoach(run) {
-  if (run === "practice" || run === "quiz") gotoSection(QUIZ_SECTION);
-  else if (run === "lab") gotoSection(LAB_SECTION);
+  if (run === "practice" || run === "quiz") gotoSection(quizSectionIndex.value);
+  else if (run === "lab") gotoSection(labSectionIndex.value >= 0 ? labSectionIndex.value : CASE_SECTION);
+  else if (run === "case") gotoSection(CASE_SECTION);
   else if (run === "teach") gotoSection(0);
   else if (run === "play") playSection();
   else if (run === "ask") openAsk(sectionAskPreset());
   else if (run === "ask-compute") openAsk(sectionAskPreset());
-  else if (run === "change-case") changeCase();
+  else if (run === "change-case") {
+    if (section.value === labSectionIndex.value) changeLabCase();
+    else changeStoryCase();
+  }
   else if (run === "next-topic" && nextReady.value) openTopic(nextReady.value.id, { section: 0 });
   else if (run === "retry-quiz") {
     if (choiceQuizzes.value.length > 1) nextQuiz();
@@ -1552,6 +1686,7 @@ function runCoach(run) {
             @back="go('home')"
             @open-topic="(id) => openTopic(id)"
             @seed-consumed="qaSeed = ''"
+            @speech="onQaSpeech"
           />
         </KeepAlive>
 
@@ -1791,28 +1926,48 @@ function runCoach(run) {
                 </div>
               </div>
 
-              <!-- 第 2 段：有 Solver 为实验台，否则为案例对照（KeepAlive 保留同讲切 Tab 参数，按讲次与登录态隔离） -->
-              <div class="lesson-body" v-show="section === LAB_SECTION">
+              <!-- 案例说明：每讲都有；与决策现场拆开 -->
+              <div class="lesson-body" v-if="section === CASE_SECTION">
+                <CaseLab
+                  :case-item="activeStory"
+                  :cases="storyCases"
+                  :case-index="caseIndex"
+                  :cases-count="storyCases.length"
+                  :method-id="methodId"
+                  :backend-ok="backendOk"
+                  part-name="案例"
+                  mode="case"
+                  :can-go-lab="hasComputeLab"
+                  @change-case="changeStoryCase"
+                  @select-case="selectStoryCase"
+                  @go-lab="goLabFromCase"
+                  @speak="onLabSpeak"
+                />
+              </div>
+
+              <!-- 决策现场：仅有 Solver 的讲（KeepAlive 保留同讲切 Tab 参数） -->
+              <div class="lesson-body" v-show="hasComputeLab && section === labSectionIndex">
                 <KeepAlive :max="1">
                   <CaseLab
-                    v-if="section === LAB_SECTION"
+                    v-if="hasComputeLab && section === labSectionIndex"
                     :key="`${labSessionNonce}-${activeTopicId}`"
-                    :case-item="activeCase"
-                    :cases="topicCases"
-                    :case-index="caseIndex"
-                    :cases-count="topicCases.length"
+                    :case-item="activeLab"
+                    :cases="labCases"
+                    :case-index="labIndex"
+                    :cases-count="labCases.length"
                     :method-id="methodId"
                     :backend-ok="backendOk"
-                    :part-name="labPartName"
-                    @change-case="changeCase"
-                    @select-case="selectCase"
+                    part-name="决策现场"
+                    mode="lab"
+                    @change-case="changeLabCase"
+                    @select-case="selectLabCase"
                     @speak="onLabSpeak"
                   />
                 </KeepAlive>
               </div>
 
               <!-- 做题答疑：小测 + 追问 -->
-              <div class="lesson-body" v-if="section !== 0 && section !== LAB_SECTION">
+              <div class="lesson-body" v-if="section === quizSectionIndex">
                 <h2>做题答疑</h2>
 
                 <h3 class="teach-h3">小测</h3>
@@ -1989,7 +2144,11 @@ function runCoach(run) {
                     </button>
                   </div>
                   <p class="float-switch-hint">
-                    {{ floatSpiritEnabled ? "右下角已显示，可关掉避免两个形象同屏" : "已隐藏，只保留这一处形象" }}
+                    {{
+                      floatSpiritEnabled
+                        ? "学习台右下角已显示，可关掉避免两个形象同屏；课件和答疑页仍会保留小知知"
+                        : "学习台已隐藏浮层，只保留这一处形象；课件和答疑页仍会显示小知知"
+                    }}
                   </p>
                 </div>
               </template>
@@ -2120,10 +2279,11 @@ function runCoach(run) {
     :visible="spiritFloatVisible"
     :context-id="view === 'classroom' && activeDeck ? activeDeck.topicId : store.lastTopicId || activeTopicId || 'lecture_ch2'"
     :backend-ok="backendOk"
-    :external-speaking="view === 'classroom' ? classroomSpeaking : speaking"
-    :external-paused="view === 'classroom' ? classroomPaused : paused"
-    :external-line="view === 'classroom' ? classroomLine : currentLine"
+    :external-speaking="spiritExternalSpeaking"
+    :external-paused="spiritExternalPaused"
+    :external-line="spiritExternalLine"
     :default-expanded="view === 'classroom'"
+    :scene="view"
     :bottom-pad="72"
     @open-qa="openQaSpace"
     @open-topic="(id) => openTopic(id)"

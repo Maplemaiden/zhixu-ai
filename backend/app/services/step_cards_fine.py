@@ -401,7 +401,7 @@ FINE_STEP_CARDS: dict[str, dict] = {
         "formula_latex": r"C_i^*=\dfrac{d_i^0}{d_i^0+d_i^*}",
         "has_compute": True,
         "compute_kind": "madm",
-        "compute_note": "实验台：同一张决策矩阵可切换加权和 / 加权积 / TOPSIS，并拖动权重。",
+        "compute_note": "决策现场：同一张决策矩阵可切换加权和 / 加权积 / TOPSIS，并拖动权重。",
     },
     "madm9_outranking": {
         "method_id": "madm9_outranking",

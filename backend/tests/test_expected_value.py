@@ -1,6 +1,37 @@
 from app.solvers.expected_value import ExpectedValueInput, solve
 
 
+def test_example_3_1_chemical_plant():
+    r = solve(
+        ExpectedValueInput(
+            alternatives=["大型扩建", "中型扩建", "小型扩建"],
+            states=["销路好", "销路差"],
+            probs=[0.7, 0.3],
+            payoffs=[[200, -60], [150, 20], [100, 60]],
+            sense="max",
+        )
+    )
+    assert r.expectations["大型扩建"] == 122
+    assert r.expectations["中型扩建"] == 111
+    assert r.expectations["小型扩建"] == 88
+    assert r.best == "大型扩建"
+
+
+def test_example_3_6_net_payoff_table():
+    r = solve(
+        ExpectedValueInput(
+            alternatives=["全部改造", "部分改造"],
+            states=["销路好", "销路不好"],
+            probs=[0.7, 0.3],
+            payoffs=[[720, -580], [300, -50]],
+            sense="max",
+        )
+    )
+    assert r.expectations["全部改造"] == 330
+    assert r.expectations["部分改造"] == 195
+    assert r.best == "全部改造"
+
+
 def test_new_product_stocking():
     data = ExpectedValueInput(
         alternatives=["甲", "乙"],

@@ -80,7 +80,7 @@ export const chapters = [
       {
         id: "lecture_ch2",
         title: "第二讲学习台",
-        desc: "期望值准则（含验算）；决策树与贝叶斯在本讲连续学习，题库暂以期望值为主。",
+        desc: "期望值准则（例3-1）与决策树（例3-6）按教材原表验算；例3-2在案例段对照。",
         type: "整讲",
         status: "ready",
         methodId: "expected_value",
@@ -98,7 +98,7 @@ export const chapters = [
       {
         id: "lecture_ch3",
         title: "第三讲学习台",
-        desc: "不确定型适用条件与五大准则；含程序验算。",
+        desc: "不确定型五准则；决策现场用教材生产线贯穿例原表。",
         type: "整讲",
         status: "ready",
         methodId: "uncertainty_criteria",
@@ -206,7 +206,7 @@ export const chapters = [
       {
         id: "lecture_ch9",
         title: "第九讲学习台",
-        desc: "决策矩阵、预处理、定权；实验台可切换加权和 / 加权积 / TOPSIS 并改权重。",
+        desc: "决策矩阵、预处理、定权；决策现场可切换加权和 / 加权积 / TOPSIS 并改权重。",
         type: "整讲",
         status: "ready",
         methodId: "madm",
@@ -295,4 +295,100 @@ export function lectureEntriesFromCatalog() {
         outline: topic.outline || [],
       };
     });
+}
+
+/** 答疑检索文件名 / method_id → 本讲（后端未带 method_id 时的兜底） */
+const SOURCE_FILE_TO_METHOD = {
+  "概述_第一讲.md": "overview_elements",
+  "期望值_第二讲.md": "expected_value",
+  "不确定型决策_第三讲.md": "uncertainty_criteria",
+  "效用并合_第四讲.md": "utility_combine",
+  "DEA_第五讲.md": "dea",
+  "目标规划_第六讲.md": "goal_programming",
+  "AHP_第七讲.md": "ahp",
+  "马尔可夫_第八讲.md": "markov",
+  "多属性决策_第九章.md": "madm",
+  "多属性决策_第十一讲.md": "madm",
+  "离散事件仿真_第十讲.md": "discrete_sim",
+};
+
+const ASK_HINTS = [
+  { id: "lecture_ch1", keys: ["六要素", "广义决策", "狭义决策", "五原则", "五步骤", "概述"] },
+  { id: "lecture_ch2", keys: ["期望值", "决策树", "贝叶斯", "风险型", "先验", "后验", "损益"] },
+  { id: "lecture_ch3", keys: ["不确定型", "乐观", "悲观", "折中", "后悔值", "等概率", "拉普拉斯"] },
+  { id: "lecture_ch4", keys: ["效用", "并合", "目标准则"] },
+  { id: "lecture_ch5", keys: ["DEA", "数据包络", "DMU", "相对有效"] },
+  { id: "lecture_ch6", keys: ["目标规划", "偏差变量", "优先因子"] },
+  { id: "lecture_ch7", keys: ["AHP", "层次分析", "判断矩阵", "一致性"] },
+  { id: "lecture_ch8", keys: ["马尔可夫", "转移概率", "无后效"] },
+  { id: "lecture_ch9", keys: ["多属性", "TOPSIS", "加权和", "加权积", "ELECTRE", "PROMETHEE"] },
+  { id: "lecture_ch10", keys: ["离散事件", "仿真", "九大部件", "排队系统"] },
+];
+
+function lectureCardFromHit(hit) {
+  if (!hit?.topic) return null;
+  return {
+    topicId: hit.topic.id,
+    title: hit.topic.title,
+    chapterTitle: hit.chapter.title,
+    desc: hit.topic.desc,
+    outline: hit.topic.outline || [],
+    sections: [],
+    snippet: "",
+  };
+}
+
+function methodFromSource(source) {
+  const name = String(source || "").split(/[/\\]/).pop();
+  if (SOURCE_FILE_TO_METHOD[name]) return SOURCE_FILE_TO_METHOD[name];
+  if (name.includes("第一讲") || name.includes("概述")) return "overview_elements";
+  if (name.includes("第二讲") || name.includes("期望值")) return "expected_value";
+  if (name.includes("第三讲") || name.includes("不确定")) return "uncertainty_criteria";
+  if (name.includes("第四讲") || name.includes("效用")) return "utility_combine";
+  if (name.includes("第五讲") || name.includes("DEA")) return "dea";
+  if (name.includes("第六讲") || name.includes("目标规划")) return "goal_programming";
+  if (name.includes("第七讲") || name.includes("AHP")) return "ahp";
+  if (name.includes("第八讲") || name.includes("马尔可夫")) return "markov";
+  if (name.includes("第九") || name.includes("第十一") || name.includes("多属性")) return "madm";
+  if (name.includes("第十讲") || name.includes("仿真")) return "discrete_sim";
+  return "";
+}
+
+/** 答疑回复 → 右侧相关讲次（检索来源优先，问题关键词补漏） */
+export function collectRelatedLectures(sources = [], question = "", limit = 4) {
+  const ranked = [];
+  const index = new Map();
+
+  function ensure(refId) {
+    const hit = resolveTopicRef(refId);
+    const card = lectureCardFromHit(hit);
+    if (!card) return null;
+    if (index.has(card.topicId)) return ranked[index.get(card.topicId)];
+    index.set(card.topicId, ranked.length);
+    ranked.push(card);
+    return card;
+  }
+
+  for (const s of sources || []) {
+    const mid = s?.method_id || methodFromSource(s?.source);
+    const card = ensure(mid);
+    if (!card) continue;
+    const title = String(s?.title || "").replace(/^#+\s*/, "").trim();
+    if (title && !card.sections.includes(title)) card.sections.push(title);
+    if (!card.snippet && s?.snippet) card.snippet = String(s.snippet).trim();
+  }
+
+  const q = String(question || "");
+  if (q) {
+    const extras = ASK_HINTS
+      .map((h) => ({ id: h.id, score: h.keys.reduce((n, k) => n + (q.includes(k) ? 1 : 0), 0) }))
+      .filter((h) => h.score > 0)
+      .sort((a, b) => b.score - a.score);
+    for (const h of extras) {
+      if (ranked.length >= limit) break;
+      ensure(h.id);
+    }
+  }
+
+  return ranked.slice(0, limit);
 }

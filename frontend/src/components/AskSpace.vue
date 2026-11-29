@@ -1,7 +1,7 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onDeactivated, onMounted, onUnmounted, ref, watch } from "vue";
 import { api } from "../api";
-import { chapters, readyTopics } from "../data/catalog";
+import { chapters, collectRelatedLectures, readyTopics } from "../data/catalog";
 import { useSpeech } from "../composables/useSpeech";
 import { renderRichText } from "../utils/renderRichText";
 
@@ -10,7 +10,7 @@ const props = defineProps({
   seedQuestion: { type: String, default: "" },
 });
 
-const emit = defineEmits(["back", "open-topic", "seed-consumed"]);
+const emit = defineEmits(["back", "open-topic", "seed-consumed", "speech"]);
 
 const { speaking, paused, currentLine, stop, speakText, pause, resume } = useSpeech();
 
@@ -38,6 +38,18 @@ const catalogGroups = computed(() =>
     .filter((g) => g.topics.length)
 );
 const readyCount = computed(() => readyTopics().length);
+const relatedTopics = computed(() => {
+  const msgs = messages.value;
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    const m = msgs[i];
+    if (m.role !== "assistant") continue;
+    const q = m.question || (msgs[i - 1]?.role === "user" ? msgs[i - 1].text : "");
+    const list = collectRelatedLectures(m.sources, q);
+    if (list.length) return list;
+  }
+  return [];
+});
+const hasAssistant = computed(() => messages.value.some((m) => m.role === "assistant"));
 
 const suggestionPages = [
   [
@@ -97,7 +109,7 @@ function clearChat() {
   loading.value = false;
   messages.value = [];
   error.value = "";
-  stop();
+  stopSpeech();
 }
 
 async function send() {
@@ -129,6 +141,7 @@ async function send() {
       text: answer,
       sources: res.sources || [],
       topic: "知知",
+      question: q,
     });
     speakText(String(answer).replace(/[#*`$]/g, " ").replace(/\s+/g, " ").slice(0, 360));
   } catch (e) {
@@ -162,8 +175,21 @@ function speakLast() {
 }
 
 function openRelated(topicId) {
-  stop();
+  stopSpeech();
   emit("open-topic", topicId);
+}
+
+function emitSpeech() {
+  emit("speech", {
+    speaking: speaking.value,
+    paused: paused.value,
+    line: currentLine.value || "",
+  });
+}
+
+function stopSpeech() {
+  stop();
+  emitSpeech();
 }
 
 watch(
@@ -179,10 +205,17 @@ watch(
   { immediate: true }
 );
 
+watch([speaking, paused, currentLine], () => {
+  emitSpeech();
+});
+
 onMounted(() => {
   rollTimer = setInterval(() => {
     if (!rollPaused.value && !messages.value.length) nextSuggestionPage();
   }, 10000);
+});
+onDeactivated(() => {
+  stopSpeech();
 });
 onUnmounted(() => {
   if (rollTimer) clearInterval(rollTimer);
@@ -193,10 +226,10 @@ onUnmounted(() => {
       /* ignore */
     }
   }
-  stop();
+  stopSpeech();
 });
 
-defineExpose({ clearChat });
+defineExpose({ clearChat, stopSpeech });
 </script>
 
 <template>
@@ -206,7 +239,7 @@ defineExpose({ clearChat });
         <header class="ask-chat-head">
           <div>
             <h1>答疑空间</h1>
-            <p>《决策理论与方法》全课答疑 · 可从右侧进知识点</p>
+            <p>《决策理论与方法》全课答疑 · 右侧会列出本次相关讲次</p>
           </div>
           <div class="ask-chat-links">
             <button class="linkish" type="button" :disabled="!messages.length && !loading" @click="clearChat">清空</button>
@@ -297,33 +330,51 @@ defineExpose({ clearChat });
 
       <aside class="ask-aside">
         <div class="ask-aside-head">
-          <h2>课程目录</h2>
-          <p>答完可点进对应知识点系统学</p>
+          <h2>相关知识点</h2>
+          <p v-if="relatedTopics.length">根据刚才的问答推荐，可跳进对应学习台</p>
+          <p v-else-if="!hasAssistant">先在左侧提问，这里会列出对应讲次</p>
+          <p v-else>这次没对上具体讲次，可从下方目录进入学习台</p>
         </div>
         <div class="ask-aside-scroll">
-          <section v-for="g in catalogGroups" :key="g.id" class="ask-catalog-group">
-            <h3>{{ g.title }}</h3>
-            <button
-              v-for="t in g.topics"
-              :key="t.id"
-              class="ask-topic-link"
-              type="button"
-              @click="openRelated(t.id)"
-            >
-              <span>{{ t.title }}</span>
-              <small>{{ t.type }}</small>
-            </button>
-          </section>
+          <div v-if="!relatedTopics.length" class="related-empty">
+            {{ hasAssistant ? "也可以从下面选一讲继续学。" : "问完后，相关讲次会出现在这里。" }}
+          </div>
+          <article v-for="r in relatedTopics" :key="r.topicId" class="related-card">
+            <small>{{ r.chapterTitle }}</small>
+            <h3>{{ r.title }}</h3>
+            <ul v-if="r.sections.length" class="related-sections">
+              <li v-for="sec in r.sections.slice(0, 3)" :key="sec">{{ sec }}</li>
+            </ul>
+            <p v-else class="related-desc">{{ r.desc }}</p>
+            <button class="related-go" type="button" @click="openRelated(r.topicId)">进入学习台 →</button>
+          </article>
+
+          <details class="all-catalog">
+            <summary>全部课程（{{ readyCount }} 讲）</summary>
+            <section v-for="g in catalogGroups" :key="g.id" class="ask-catalog-group">
+              <h3>{{ g.title }}</h3>
+              <button
+                v-for="t in g.topics"
+                :key="t.id"
+                class="ask-topic-link"
+                type="button"
+                @click="openRelated(t.id)"
+              >
+                <span>{{ t.title }}</span>
+                <small>{{ t.type }}</small>
+              </button>
+            </section>
+          </details>
         </div>
         <div class="ask-aside-foot">
-          <p class="ask-aside-tip">共 {{ readyCount }} 个可学知识点</p>
+          <p class="ask-aside-tip">{{ relatedTopics.length ? `本次相关 ${relatedTopics.length} 讲` : `共 ${readyCount} 个可学讲次` }}</p>
           <div class="ask-aside-status" :class="{ live: speaking && !paused }">
             <span class="dot" />
             {{ speaking ? (paused ? "口播已暂停" : "知知口播中") : "待命" }}
             <button v-if="speaking" class="linkish" type="button" @click="paused ? resume() : pause()">
               {{ paused ? "继续" : "暂停" }}
             </button>
-            <button v-if="speaking || currentLine" class="linkish" type="button" @click="stop">停止</button>
+            <button v-if="speaking || currentLine" class="linkish" type="button" @click="stopSpeech">停止</button>
           </div>
         </div>
       </aside>
@@ -664,6 +715,77 @@ defineExpose({ clearChat });
   overflow-y: auto;
   padding: 10px 12px 14px;
   scrollbar-width: thin;
+}
+.related-empty {
+  margin: 8px 4px 16px;
+  padding: 14px 12px;
+  border-radius: 14px;
+  background: #f6f4ff;
+  color: #6b7190;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.related-card {
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid #e8e6f4;
+  border-radius: 16px;
+  background: #fcfbff;
+}
+.related-card small {
+  display: block;
+  font-size: 11px;
+  font-weight: 800;
+  color: #7b6fc0;
+  letter-spacing: 0.02em;
+}
+.related-card h3 {
+  margin: 4px 0 8px;
+  font-size: 14px;
+  font-weight: 850;
+  line-height: 1.4;
+  color: var(--ink);
+}
+.related-sections {
+  margin: 0 0 10px;
+  padding-left: 1.1em;
+  color: #5c647c;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.related-desc {
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #5c647c;
+}
+.related-go {
+  border: 0;
+  border-radius: 10px;
+  padding: 7px 12px;
+  background: #18263f;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 750;
+  cursor: pointer;
+}
+.related-go:hover {
+  background: #24354f;
+}
+.all-catalog {
+  margin-top: 8px;
+  border-top: 1px dashed #e6e8f2;
+  padding-top: 10px;
+}
+.all-catalog summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 800;
+  color: #6d738c;
+  padding: 6px 4px;
+}
+.all-catalog[open] summary {
+  margin-bottom: 8px;
 }
 .ask-catalog-group {
   margin-bottom: 14px;
