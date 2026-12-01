@@ -6,9 +6,9 @@
 defineEmits(["login"]);
 
 const features = [
-  { no: "01", title: "跟着课程学", desc: "以讲次为线索，把复杂的决策方法拆成看得懂的小节。" },
-  { no: "02", title: "有疑问就问", desc: "遇到卡住的概念，直接问知知，再跟着例子走一遍。" },
-  { no: "03", title: "带着练习复习", desc: "做一道题检验理解，下次回来从上次的位置继续。" },
+  { no: "01", title: "跟着课程学", desc: "以讲次为线索，先听讲解，再看案例对照教材规则。" },
+  { no: "02", title: "决策现场：你来拍板", desc: "期望值、不确定型、多属性排序都走 Solver，先自己选一次。" },
+  { no: "03", title: "有疑问就问", desc: "卡住的概念直接问知知，做错的题下次回来复盘。" },
 ];
 </script>
 
@@ -35,7 +35,7 @@ const features = [
           <p class="eyebrow"><span aria-hidden="true" /> 决策理论与方法 <b>/</b> AI 学习搭子</p>
           <h1 id="headline">让难懂的决策理论，<br /><em>一步步学明白。</em></h1>
           <p class="lead">
-            从听懂一个概念，到独立做对一道题。<br class="desktop-break" />知知陪你随课学、随时问，按自己的节奏往前走。
+            按讲听讲解、进决策现场拍板、做题追问，都在同一套学习台里。<br class="desktop-break" />数字由程序算，知知只负责把步骤讲清楚。
           </p>
           <div class="hero-actions">
             <button class="primary" type="button" @click="$emit('login')">
