@@ -1730,6 +1730,7 @@ function runCoach(run) {
             ref="askSpaceRef"
             :backend-ok="backendOk"
             :seed-question="qaSeed"
+            :user-id="user?.id || user?.username || ''"
             @back="go('home')"
             @open-topic="(id) => openTopic(id)"
             @seed-consumed="qaSeed = ''"

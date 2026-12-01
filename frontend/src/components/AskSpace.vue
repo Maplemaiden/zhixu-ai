@@ -1,18 +1,30 @@
 <script setup>
-import { computed, nextTick, onDeactivated, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onDeactivated, onMounted, onUnmounted, ref, toRef, watch } from "vue";
 import { api } from "../api";
 import { chapters, collectRelatedLectures, readyTopics } from "../data/catalog";
+import { useAskSessions } from "../composables/useAskSessions";
 import { useSpeech } from "../composables/useSpeech";
 import { renderRichText } from "../utils/renderRichText";
 
 const props = defineProps({
   backendOk: { type: Boolean, default: true },
   seedQuestion: { type: String, default: "" },
+  userId: { type: [String, Number], default: "" },
 });
 
 const emit = defineEmits(["back", "open-topic", "seed-consumed", "speech"]);
 
 const { speaking, paused, currentLine, stop, speakText, pause, resume } = useSpeech();
+const userIdRef = toRef(props, "userId");
+const {
+  sessions,
+  activeId,
+  historyOpen,
+  upsertActive,
+  startNew,
+  openSession,
+  removeSession,
+} = useAskSessions(userIdRef);
 
 const input = ref("");
 const loading = ref(false);
@@ -22,6 +34,29 @@ const logEl = ref(null);
 const inputEl = ref(null);
 let askAbort = null;
 let askReqId = 0;
+let persistTimer = 0;
+
+function schedulePersist() {
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    persistTimer = 0;
+    upsertActive(messages.value);
+  }, 180);
+}
+
+function formatSessionTime(ts) {
+  const n = Number(ts) || 0;
+  if (!n) return "";
+  const d = new Date(n);
+  const now = new Date();
+  const pad = (x) => String(x).padStart(2, "0");
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (d.toDateString() === now.toDateString()) return hm;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) return `昨天 ${hm}`;
+  return `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
 
 function formatSourceItem(s) {
   const cleanTitle = String(s?.title || "").replace(/^#+\s*/, "").trim();
@@ -101,7 +136,7 @@ function useSuggestion(q) {
   });
 }
 
-function clearChat() {
+function abortInFlight() {
   askReqId += 1;
   if (askAbort) {
     try {
@@ -112,9 +147,63 @@ function clearChat() {
     askAbort = null;
   }
   loading.value = false;
+}
+
+function clearChat() {
+  abortInFlight();
   messages.value = [];
   error.value = "";
   stopSpeech();
+  startNew();
+  schedulePersist();
+}
+
+function toggleHistory() {
+  historyOpen.value = !historyOpen.value;
+}
+
+function newChat() {
+  if (loading.value) return;
+  abortInFlight();
+  if (messages.value.length) upsertActive(messages.value);
+  startNew();
+  messages.value = [];
+  error.value = "";
+  stopSpeech();
+  historyOpen.value = true;
+  nextTick(() => inputEl.value?.focus());
+}
+
+function openHistory(id) {
+  if (!id || id === activeId.value) {
+    historyOpen.value = true;
+    return;
+  }
+  if (loading.value) return;
+  abortInFlight();
+  if (messages.value.length) upsertActive(messages.value);
+  const loaded = openSession(id);
+  messages.value = Array.isArray(loaded) ? loaded : [];
+  error.value = "";
+  stopSpeech();
+  historyOpen.value = true;
+  nextTick(() => {
+    scrollBottom();
+    inputEl.value?.focus();
+  });
+}
+
+function deleteHistory(id, e) {
+  e?.stopPropagation?.();
+  if (!id) return;
+  const wasActive = id === activeId.value;
+  const nextMessages = removeSession(id);
+  if (wasActive) {
+    abortInFlight();
+    messages.value = Array.isArray(nextMessages) ? nextMessages : [];
+    error.value = "";
+    stopSpeech();
+  }
 }
 
 async function send() {
@@ -129,8 +218,9 @@ async function send() {
     .map((m) => ({ role: m.role, text: m.text }));
   loading.value = true;
   error.value = "";
-  messages.value.push({ role: "user", text: q });
+    messages.value.push({ role: "user", text: q });
   input.value = "";
+  schedulePersist();
   await scrollBottom();
   let followReply = true;
   try {
@@ -150,6 +240,7 @@ async function send() {
       topic: "知知",
       question: q,
     });
+    schedulePersist();
     speakText(String(answer).replace(/[#*`$]/g, " ").replace(/\s+/g, " ").slice(0, 360));
   } catch (e) {
     if (myId !== askReqId || e?.name === "AbortError") return;
@@ -160,6 +251,7 @@ async function send() {
       text: `抱歉，这次没有答上：${error.value}`,
       topic: "系统",
     });
+    schedulePersist();
   } finally {
     if (myId === askReqId) {
       loading.value = false;
@@ -224,16 +316,35 @@ watch([speaking, paused, currentLine], () => {
   emitSpeech();
 });
 
+watch(
+  () => props.userId,
+  (uid, prev) => {
+    if (prev === undefined) return; // 首次由 onMounted 恢复，避免清空
+    abortInFlight();
+    const loaded = activeId.value ? openSession(activeId.value) : null;
+    messages.value = Array.isArray(loaded) ? loaded : [];
+    error.value = "";
+    stopSpeech();
+  }
+);
+
 onMounted(() => {
+  if (!messages.value.length && activeId.value) {
+    const loaded = openSession(activeId.value);
+    if (Array.isArray(loaded) && loaded.length) messages.value = loaded;
+  }
   rollTimer = setInterval(() => {
     if (!rollPaused.value && !messages.value.length) nextSuggestionPage();
   }, 10000);
 });
 onDeactivated(() => {
   stopSpeech();
+  if (messages.value.length) upsertActive(messages.value);
 });
 onUnmounted(() => {
   if (rollTimer) clearInterval(rollTimer);
+  if (persistTimer) clearTimeout(persistTimer);
+  if (messages.value.length) upsertActive(messages.value);
   if (askAbort) {
     try {
       askAbort.abort();
@@ -244,19 +355,71 @@ onUnmounted(() => {
   stopSpeech();
 });
 
-defineExpose({ clearChat, stopSpeech });
+defineExpose({ clearChat, stopSpeech, newChat });
 </script>
 
 <template>
   <section class="ask-space" aria-label="答疑空间">
-    <div class="ask-layout">
+    <div class="ask-layout" :class="{ 'history-open': historyOpen }">
+      <aside class="ask-history" :class="{ open: historyOpen }" aria-label="对话历史">
+        <button
+          class="history-toggle"
+          type="button"
+          :aria-expanded="historyOpen"
+          :title="historyOpen ? '收起历史' : '展开历史'"
+          @click="toggleHistory"
+        >
+          <span class="history-toggle-icon" aria-hidden="true">{{ historyOpen ? "‹" : "›" }}</span>
+          <span class="history-toggle-label">历史</span>
+        </button>
+
+        <div v-show="historyOpen" class="history-panel">
+          <div class="history-panel-head">
+            <strong>历史对话</strong>
+            <button class="btn-new" type="button" :disabled="loading" @click="newChat">新对话</button>
+          </div>
+          <div class="history-list" role="list">
+            <p v-if="!sessions.length" class="history-empty">还没有保存过的对话</p>
+            <button
+              v-for="s in sessions"
+              :key="s.id"
+              type="button"
+              class="history-item"
+              :class="{ active: s.id === activeId }"
+              role="listitem"
+              @click="openHistory(s.id)"
+            >
+              <span class="history-item-main">
+                <span class="history-title">{{ s.title || "对话" }}</span>
+                <span class="history-time">{{ formatSessionTime(s.updatedAt) }}</span>
+              </span>
+              <span
+                class="history-del"
+                title="删除"
+                role="button"
+                tabindex="0"
+                @click="deleteHistory(s.id, $event)"
+                @keydown.enter.prevent="deleteHistory(s.id, $event)"
+              >
+                ×
+              </span>
+            </button>
+          </div>
+          <p class="history-tip">点一条可回到当时对话，接着问。</p>
+        </div>
+      </aside>
+
       <div class="ask-chat">
         <header class="ask-chat-head">
           <div class="head-main">
             <h1>答疑空间</h1>
-            <p>《决策理论与方法》全课答疑<span class="ask-desktop-hint"> · 右侧会列出本次相关讲次</span></p>
+            <p>
+              《决策理论与方法》全课答疑 · 左侧可展开历史
+              <span class="ask-desktop-hint"> · 右侧会列出本次相关讲次</span>
+            </p>
           </div>
           <div class="ask-chat-links">
+            <button class="linkish" type="button" :disabled="loading" @click="newChat">新对话</button>
             <button class="linkish" type="button" :disabled="!messages.length && !loading" @click="clearChat">清空</button>
             <button class="linkish" type="button" @click="emit('back')">回首页</button>
           </div>
@@ -426,8 +589,180 @@ defineExpose({ clearChat, stopSpeech });
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(260px, 0.72fr);
-  gap: 16px;
+  grid-template-columns: 44px minmax(0, 1.55fr) minmax(260px, 0.72fr);
+  gap: 12px;
+  transition: grid-template-columns 0.2s ease;
+}
+.ask-layout.history-open {
+  grid-template-columns: minmax(220px, 260px) minmax(0, 1.55fr) minmax(240px, 0.72fr);
+}
+.ask-history {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  border-radius: 18px;
+  border: 1px solid var(--border);
+  background: #fff;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.history-toggle {
+  width: 44px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 14px 0;
+  border: 0;
+  background: #f7f8fc;
+  color: #5b6280;
+  cursor: pointer;
+  font: inherit;
+}
+.history-toggle:hover {
+  background: #f0edff;
+  color: #3f35a6;
+}
+.history-toggle-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid #d5d9e8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 800;
+  background: #fff;
+}
+.history-toggle-label {
+  writing-mode: vertical-rl;
+  letter-spacing: 0.18em;
+  font-size: 12px;
+  font-weight: 800;
+}
+.history-panel {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid #eceef5;
+  background: #fff;
+}
+.history-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 12px 10px;
+  border-bottom: 1px solid #eceef5;
+  flex-shrink: 0;
+}
+.history-panel-head strong {
+  font-size: 13px;
+  font-weight: 850;
+  color: var(--ink);
+}
+.btn-new {
+  border: 0;
+  border-radius: 999px;
+  padding: 5px 10px;
+  background: #f0edff;
+  color: #3f35a6;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 750;
+  cursor: pointer;
+}
+.btn-new:hover:not(:disabled) {
+  background: #e6e0ff;
+}
+.btn-new:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.history-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+  scrollbar-width: thin;
+}
+.history-empty {
+  margin: 18px 8px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.history-item {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 12px;
+  padding: 9px 8px;
+  cursor: pointer;
+  color: var(--ink);
+  font: inherit;
+}
+.history-item:hover {
+  background: #f6f4ff;
+  border-color: #e4dff8;
+}
+.history-item.active {
+  background: #f0edff;
+  border-color: #d8cffd;
+}
+.history-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.history-title {
+  font-size: 12.5px;
+  font-weight: 750;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.history-time {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 650;
+}
+.history-del {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #9aa1b5;
+  font-size: 16px;
+  line-height: 1;
+}
+.history-del:hover {
+  background: #fff1f0;
+  color: #c95b45;
+}
+.history-tip {
+  margin: 0;
+  padding: 8px 12px 12px;
+  font-size: 11px;
+  color: #a5aab9;
+  line-height: 1.5;
+  border-top: 1px solid #f0f1f6;
+  flex-shrink: 0;
 }
 .ask-chat {
   min-width: 0;
@@ -891,12 +1226,35 @@ defineExpose({ clearChat, stopSpeech });
   color: #158a65;
 }
 @media (max-width: 980px) {
-  .ask-layout {
+  .ask-layout,
+  .ask-layout.history-open {
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) minmax(180px, 32vh);
+    grid-template-rows: auto minmax(0, 1fr) minmax(180px, 32vh);
+  }
+  .ask-history {
+    order: 0;
+    max-height: 42vh;
+  }
+  .ask-history:not(.open) {
+    max-height: 48px;
+  }
+  .history-toggle {
+    width: 100%;
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .history-toggle-label {
+    writing-mode: horizontal-tb;
+    letter-spacing: 0.06em;
+  }
+  .history-panel {
+    border-left: 0;
+    border-top: 1px solid #eceef5;
   }
   .ask-aside {
-    order: 1;
+    order: 2;
   }
   .welcome {
     margin-top: 3vh;
