@@ -479,6 +479,6 @@ EXTRA_STEP_CARDS: dict[str, dict] = {
         "formula_latex": r"C_i^*=\dfrac{d_i^0}{d_i^0+d_i^*}",
         "has_compute": True,
         "compute_kind": "madm",
-        "compute_note": "实验台可在加权和、加权积、TOPSIS 之间切换，并改权重看排序变化。数字只信程序验算。",
+        "compute_note": "决策现场可在加权和、加权积、TOPSIS 之间切换，并改权重看排序变化。数字只信程序验算。",
     },
 }

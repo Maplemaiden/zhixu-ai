@@ -16,6 +16,8 @@ const props = defineProps({
   bottomPad: { type: Number, default: 24 },
   /** 进入时默认展开（课件页用） */
   defaultExpanded: { type: Boolean, default: false },
+  /** 页面场景变化时重新避让（课件缩略图 / 答疑目录） */
+  scene: { type: String, default: "" },
 });
 
 const emit = defineEmits(["open-qa", "open-topic", "stop-external"]);
@@ -79,6 +81,28 @@ function clampPos(x, y) {
   return clampToSize(x, y, w, h);
 }
 
+/** 收起态避开课件缩略图、答疑右侧目录、手机底栏，避免小知知被挡住 */
+function nudgeAwayFromChrome(x, y, w = 74, h = 88) {
+  let nx = x;
+  let ny = y;
+  const sels = [".thumb-rail", ".ask-aside", ".m-bottom-nav"];
+  for (const sel of sels) {
+    const el = document.querySelector(sel);
+    if (!el) continue;
+    const pr = el.getBoundingClientRect();
+    if (!pr.width || !pr.height) continue;
+    const overlapsX = nx + w > pr.left - 8 && nx < pr.right + 8;
+    const overlapsY = ny + h > pr.top - 8 && ny < pr.bottom + 8;
+    if (!overlapsX || !overlapsY) continue;
+    if (sel === ".m-bottom-nav") {
+      ny = Math.max(8, pr.top - h - 12);
+    } else {
+      nx = Math.max(minX(), pr.left - w - 12);
+    }
+  }
+  return clampToSize(nx, ny, w, h);
+}
+
 function saveDock() {
   try {
     localStorage.setItem(POS_KEY, JSON.stringify(dockPos.value));
@@ -111,9 +135,7 @@ function loadPos() {
   pos.value = { ...dock };
 }
 
-/** 展开时尽量贴着 dock，只在越界时轻推，避免弹到屏幕角。
- *  额外避让右栏数字人面板（.avatar-panel）：展开后若与之重叠，
- *  整体左移到它的左侧，避免盖住播放/停止按钮。 */
+/** 展开时尽量贴着 dock，只在越界时轻推，避免弹到屏幕角。 */
 function placeExpandedNearDock() {
   const dock = dockPos.value;
   const w = rootEl.value?.offsetWidth || 320;
@@ -124,8 +146,8 @@ function placeExpandedNearDock() {
   let x = dock.x + dockW - w;
   let y = dock.y + dockH - h;
 
-  // 避让右栏播放器、课件右侧缩略图栏与讲义划词浮层
-  const avoidSelectors = [".avatar-panel .player", ".thumb-rail", ".anno-toolbar"];
+  // 避让课件右侧缩略图栏与讲义划词浮层
+  const avoidSelectors = [".thumb-rail", ".anno-toolbar"];
   for (const sel of avoidSelectors) {
     const el = document.querySelector(sel);
     if (!el) continue;
@@ -147,7 +169,7 @@ function placeExpandedNearDock() {
 }
 
 function restoreDock() {
-  pos.value = clampToSize(dockPos.value.x, dockPos.value.y, 74, 88);
+  pos.value = nudgeAwayFromChrome(dockPos.value.x, dockPos.value.y, 74, 88);
 }
 
 function onResize() {
@@ -301,7 +323,7 @@ function applyOpenState() {
 }
 
 watch(
-  () => [props.visible, props.defaultExpanded],
+  () => [props.visible, props.defaultExpanded, props.scene],
   ([v]) => {
     if (!v) {
       expanded.value = false;
@@ -428,7 +450,7 @@ onUnmounted(() => {
 <style scoped>
 .spirit-float {
   position: fixed;
-  z-index: 80;
+  z-index: 200;
   touch-action: none;
   user-select: none;
 }

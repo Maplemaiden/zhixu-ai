@@ -135,6 +135,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  computeFormula: (payload) =>
+    request("/compute/formula", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   listQuiz: (methodId = "expected_value") => request(`/quiz/${methodId}`),
   grade: (body) =>
     request("/quiz/grade", {

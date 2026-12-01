@@ -1,6 +1,8 @@
 """按知识点抽取课程讲义正文，供「讲解」页展示（不是只有步骤提纲）。"""
 from __future__ import annotations
 
+from pathlib import Path
+
 from app.services import rag
 from app.services.step_cards import get_step_card
 
@@ -36,6 +38,17 @@ METHOD_SOURCE: dict[str, str] = {
     "madm_preprocess": "多属性决策_第十一讲.md",
     "madm": "多属性决策_第十一讲.md",
 }
+
+
+def method_id_for_source(source: str) -> str | None:
+    """知识文件名 → 本讲主 method_id（答疑右侧跳学习台用）。"""
+    name = Path(str(source or "")).name
+    if not name:
+        return None
+    for mid, fname in METHOD_SOURCE.items():
+        if fname == name:
+            return mid
+    return None
 
 SECTION_HINTS: dict[str, list[str]] = {
     "overview_scope": ["这门课在学什么", "为什么先学概述", "狭义决策与广义决策", "田忌赛马", "决策分析的概念"],

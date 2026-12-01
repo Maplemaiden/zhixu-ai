@@ -9,6 +9,20 @@ from app.solvers.madm import MadmInput, solve as solve_madm
 from app.solvers.uncertainty import UncertaintyInput, solve as solve_uncertainty
 
 
+def test_method_id_for_source_maps_lecture_files():
+    assert lesson_reading.method_id_for_source("期望值_第二讲.md") == "expected_value"
+    assert lesson_reading.method_id_for_source("knowledge/midterm/AHP_第七讲.md") in {"ahp", "ahp_structure"}
+    ch9 = lesson_reading.method_id_for_source("多属性决策_第九章.md")
+    assert ch9 in {
+        "madm",
+        "madm9_prep",
+        "madm9_weight",
+        "madm9_scoring",
+        "madm9_outranking",
+    }
+    assert lesson_reading.method_id_for_source("not-a-file.md") is None
+
+
 def test_rag_home_preset_expected_value_hits_ch2():
     chunks = rag.load_chunks(force=True)
     assert all(not c["title"].startswith("#") and not c["title"].startswith("\ufeff") for c in chunks)
