@@ -8,6 +8,9 @@ const props = defineProps({
   doRegister: { type: Function, required: true },
 });
 
+/** 返回宣传页 */
+const emit = defineEmits(["back"]);
+
 const mode = ref("login");
 const username = ref("");
 const password = ref("");
@@ -143,68 +146,28 @@ async function submit() {
 </script>
 
 <template>
-  <div class="login-page">
-    <section class="login-story" aria-label="产品介绍">
-      <div class="story-brand">
-        <span class="mark">知</span>
-        <div>
-          <strong>{{ course.assistant }}</strong>
-          <span>{{ course.name }}</span>
+  <div class="auth">
+    <a class="skip" href="#auth-main">跳至主要内容</a>
+
+    <header class="auth-header shell">
+      <span class="brand" aria-label="知知">
+        <span class="brand-mark" aria-hidden="true"><i /><i /></span>
+        <span>知知<small> ZHI ZHI</small></span>
+      </span>
+      <button class="back" type="button" @click="emit('back')">
+        <span aria-hidden="true">←</span> 返回宣传页
+      </button>
+    </header>
+
+    <main id="auth-main" class="auth-main shell">
+      <div class="auth-card">
+        <div class="auth-heading">
+          <p class="section-kicker">ZHI ZHI / 学习空间</p>
+          <h1 id="auth-title">{{ mode === "login" ? "欢迎回来" : "创建账号" }}</h1>
+          <p>{{ mode === "login" ? "登录后，从上次学到的地方继续。" : "注册后即可保存进度与错题。" }}</p>
         </div>
-      </div>
 
-      <h1>课后跟着知知，把决策课学成能追问的过程。</h1>
-      <p class="story-lead">
-        按讲听讲解、进实验台验算、做题追问，都在同一套学习台里。数字由程序算，知知只负责把步骤讲清楚。
-      </p>
-
-      <ul class="story-points">
-        <li>
-          <span class="pt-icon">01</span>
-          <div>
-            <b>一讲一个学习台</b>
-            <span>按讲听讲义、对照课件，进度会留下来。</span>
-          </div>
-        </li>
-        <li>
-          <span class="pt-icon">02</span>
-          <div>
-            <b>实验台改参数看结果</b>
-            <span>期望值、不确定型、多属性排序都走 Solver，不口算。</span>
-          </div>
-        </li>
-        <li>
-          <span class="pt-icon">03</span>
-          <div>
-            <b>带着课程上下文答疑</b>
-            <span>课中追问或进答疑空间，都对着这门课的资料讲。</span>
-          </div>
-        </li>
-      </ul>
-
-      <div class="story-foot">
-        <div class="zhizhi" aria-hidden="true">
-          <i class="hair" />
-          <i class="face">
-            <i class="eye l" />
-            <i class="eye r" />
-            <i class="mouth" />
-          </i>
-          <i class="body" />
-        </div>
-        <div>
-          <div class="story-teacher">主讲 {{ course.teacher }}</div>
-          <div class="story-course">《{{ course.name }}》课后助教</div>
-        </div>
-      </div>
-    </section>
-
-    <section class="login-panel">
-      <div class="login-card">
-        <p class="panel-kicker">{{ mode === "login" ? "欢迎回来" : "创建账号" }}</p>
-        <h2>{{ mode === "login" ? "登录后继续学习" : "注册后进入学习台" }}</h2>
-
-        <div class="tabs" role="tablist">
+        <div class="tabs" role="tablist" aria-label="登录或注册">
           <button
             type="button"
             role="tab"
@@ -225,40 +188,39 @@ async function submit() {
           </button>
         </div>
 
-        <form class="form" novalidate @submit.prevent="submit">
-          <label>
-            <span>账号</span>
+        <form id="login-form" aria-labelledby="auth-title" novalidate @submit.prevent="submit">
+          <div class="field">
+            <label for="username">账号</label>
             <input
+              id="username"
               ref="usernameEl"
               v-model="username"
               autocomplete="username"
+              autocapitalize="none"
+              spellcheck="false"
               placeholder="请输入账号"
-              required
               @input="error = ''; demoNotice = ''; selectedDemo = ''"
             />
-          </label>
-          <label v-if="mode === 'register'">
-            <span>显示名<span class="optional">可选</span></span>
-            <input
-              v-model="displayName"
-              placeholder="如：王同学"
-              @input="error = ''"
-            />
-          </label>
-          <label>
-            <span>密码</span>
-            <div class="pw-wrap">
+          </div>
+
+          <div v-if="mode === 'register'" class="field">
+            <label for="displayName">显示名<span class="optional">可选</span></label>
+            <input id="displayName" v-model="displayName" placeholder="如：王同学" @input="error = ''" />
+          </div>
+
+          <div class="field">
+            <label for="password">密码</label>
+            <div class="password-wrap">
               <input
+                id="password"
                 ref="passwordEl"
                 v-model="password"
                 :type="showPassword ? 'text' : 'password'"
                 :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
                 placeholder="请输入密码"
-                required
                 @input="error = ''; demoNotice = ''"
               />
               <button
-                class="pw-toggle"
                 type="button"
                 :aria-label="showPassword ? '隐藏密码' : '显示密码'"
                 @click="showPassword = !showPassword"
@@ -266,16 +228,22 @@ async function submit() {
                 {{ showPassword ? "隐藏" : "显示" }}
               </button>
             </div>
-          </label>
-          <p v-if="error" class="err" role="alert">{{ error }}</p>
+          </div>
+
+          <p v-if="error" class="error form-error" role="alert">{{ error }}</p>
           <p v-else-if="demoNotice" class="demo-notice" role="status">{{ demoNotice }}</p>
+
           <button ref="submitBtnEl" class="submit" type="submit" :disabled="loading">
-            {{ loading ? "请稍候…" : mode === "login" ? "进入学习" : "注册并进入" }}
+            {{ loading ? "请稍候…" : mode === "login" ? "登录" : "注册并进入" }}
+            <span aria-hidden="true">↗</span>
           </button>
         </form>
 
-        <div class="demo-box">
-          <div class="demo-title">课程试用账号，点一下即可填入</div>
+        <aside class="demo" aria-label="演示账号">
+          <div class="demo-head">
+            <strong>试用演示账号</strong>
+            <p>点一下即可填入，仅供预览。</p>
+          </div>
           <div class="demo-row">
             <button
               v-for="acc in demos"
@@ -289,407 +257,362 @@ async function submit() {
               <small>{{ acc.username }}</small>
             </button>
           </div>
-        </div>
+        </aside>
+
+        <p class="preview-note">演示预览 · 账号数据保存在本地服务</p>
       </div>
-    </section>
+    </main>
+
+    <footer class="auth-footer shell">知知 · 决策理论与方法学习空间</footer>
   </div>
 </template>
 
 <style scoped>
-.login-page {
-  min-height: 100dvh;
-  display: grid;
-  grid-template-columns: minmax(280px, 1.05fr) minmax(320px, 0.95fr);
-  background: #f5f6fa;
-}
-.login-story {
-  position: relative;
-  overflow: hidden;
-  padding: 40px 44px 32px;
-  color: #eef1fb;
-  background:
-    radial-gradient(ellipse 70% 50% at 12% 0%, rgba(139, 124, 245, 0.28), transparent 55%),
-    radial-gradient(ellipse 55% 45% at 90% 88%, rgba(87, 194, 180, 0.18), transparent 50%),
-    linear-gradient(165deg, #1b2038 0%, #242a48 58%, #1a1e32 100%);
+.auth {
+  --ink: #20243a;
+  --light: #f5f6fa;
+  --sans-mono: ui-monospace, Consolas, monospace;
+  min-height: 100svh;
   display: flex;
   flex-direction: column;
+  color: var(--ink);
+  background:
+    radial-gradient(ellipse at 50% 8%, #f0f2ff, transparent 52%),
+    var(--light);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif;
 }
-.login-story::before {
-  content: "";
+.shell {
+  width: min(1180px, calc(100% - 96px));
+  margin-inline: auto;
+}
+.skip {
   position: absolute;
-  inset: 0;
-  background-image: radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px);
-  background-size: 22px 22px;
-  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.55), transparent 78%);
-  pointer-events: none;
+  left: -9999px;
+  top: 0;
+  padding: 10px 14px;
+  background: #6658df;
+  color: #fff;
+  border-radius: 0 0 8px 0;
+  z-index: 10;
 }
-.story-brand,
-.login-story h1,
-.story-lead,
-.story-points,
-.story-foot {
-  position: relative;
+.skip:focus {
+  left: 0;
 }
-.story-brand {
+.auth a:focus-visible,
+.auth button:focus-visible,
+.auth input:focus-visible {
+  outline: 3px solid #6658df;
+  outline-offset: 2px;
+}
+.auth-header {
   display: flex;
-  gap: 12px;
   align-items: center;
-  margin-bottom: 36px;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 82px;
+  border-bottom: 1px solid #e4e6f2;
 }
-.mark {
-  width: 44px;
-  height: 44px;
-  border-radius: 14px;
-  background: #cfeee3;
-  color: #18263f;
-  display: grid;
-  place-items: center;
-  font-weight: 900;
-  font-size: 20px;
-  flex-shrink: 0;
-}
-.story-brand strong {
-  display: block;
-  font-size: 16px;
-  letter-spacing: 0.02em;
-}
-.story-brand > div span {
-  display: block;
-  margin-top: 2px;
-  color: #c4cce6;
-  font-size: 12px;
-}
-.login-story h1 {
-  margin: 0 0 14px;
-  font-size: clamp(26px, 3.1vw, 36px);
-  line-height: 1.28;
-  font-weight: 760;
-  max-width: 12em;
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 800;
   letter-spacing: -0.02em;
 }
-.story-lead {
-  margin: 0 0 28px;
-  max-width: 36em;
-  color: #c5cbe0;
-  font-size: 14px;
-  line-height: 1.75;
+.brand small {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.14em;
+  color: #6b7290;
 }
-.story-points {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 14px;
-}
-.story-points li {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-}
-.pt-icon {
-  width: 32px;
-  height: 32px;
+.brand-mark {
+  display: inline-grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 3px;
+  width: 34px;
+  height: 34px;
+  padding: 7px;
   border-radius: 10px;
-  background: rgba(215, 243, 234, 0.14);
-  color: #e6faf3;
-  display: grid;
-  place-items: center;
-  font-size: 11px;
-  font-weight: 800;
-  flex-shrink: 0;
+  background: #6658df;
 }
-.story-points b {
+.brand-mark i {
   display: block;
-  font-size: 14px;
-  font-weight: 700;
+  border-radius: 2px;
+  background: #b9a8ff;
 }
-.story-points span {
-  display: block;
-  margin-top: 3px;
-  color: #c4cce6;
-  font-size: 12px;
-  line-height: 1.55;
-}
-.story-foot {
-  margin-top: auto;
-  padding-top: 36px;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-.story-teacher {
-  font-size: 13px;
-  font-weight: 700;
-}
-.story-course {
-  margin-top: 2px;
-  color: #c4cce6;
-  font-size: 12px;
-}
-.zhizhi {
-  position: relative;
-  width: 52px;
-  height: 58px;
-  flex-shrink: 0;
-}
-.zhizhi .hair {
-  position: absolute;
-  left: 8px;
-  top: 2px;
-  width: 36px;
-  height: 22px;
-  border-radius: 16px 16px 8px 8px;
-  background: linear-gradient(145deg, #3a3f62, #2a2e4a);
-}
-.zhizhi .face {
-  position: absolute;
-  left: 12px;
-  top: 12px;
-  width: 28px;
-  height: 30px;
-  border-radius: 12px;
-  background: linear-gradient(160deg, #fff0e3, #f9d9cb 50%, #eab7af);
-}
-.zhizhi .eye {
-  position: absolute;
-  top: 12px;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #2a2d45;
-}
-.zhizhi .eye.l {
-  left: 6px;
-}
-.zhizhi .eye.r {
-  right: 6px;
-}
-.zhizhi .mouth {
-  position: absolute;
-  left: 50%;
-  bottom: 7px;
-  width: 8px;
-  height: 3px;
-  margin-left: -4px;
-  border-radius: 4px;
-  background: #9a6070;
-}
-.zhizhi .body {
-  position: absolute;
-  left: 14px;
-  bottom: 0;
-  width: 24px;
-  height: 16px;
-  border-radius: 10px 10px 4px 4px;
-  background: #3d6b63;
-}
-
-.login-panel {
-  display: flex;
+.back {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  overflow: auto;
-  padding: 40px 28px;
-  background:
-    radial-gradient(ellipse 60% 40% at 80% 0%, rgba(102, 88, 223, 0.08), transparent 50%),
-    #f5f6fa;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid #d8d2f5;
+  border-radius: 10px;
+  background: #f5f3ff;
+  color: #5448b8;
+  font-size: 14px;
+  font-weight: 680;
+  cursor: pointer;
 }
-.login-card {
-  width: min(400px, 100%);
+.back:hover {
+  background: #ece7ff;
 }
-.panel-kicker {
-  margin: 0 0 6px;
-  color: #6658df;
-  font-size: 12px;
-  font-weight: 750;
-  letter-spacing: 0.06em;
+.auth-main {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  flex: 1;
+  padding-block: 42px;
 }
-.login-card h2 {
-  margin: 0 0 22px;
-  font-size: 24px;
-  color: #20243a;
-  letter-spacing: -0.02em;
+.auth-card {
+  width: min(100%, 460px);
+  padding: clamp(22px, 5vw, 40px);
+  background: #fff;
+  border: 1px solid #e6e7f2;
+  border-radius: 22px;
+  box-shadow: 0 18px 46px #2a205c10;
+}
+.auth-heading {
+  margin-bottom: 22px;
+}
+.section-kicker {
+  margin: 0;
+  font-family: var(--sans-mono);
+  font-size: 11px;
+  font-weight: 730;
+  letter-spacing: 0.13em;
+  color: #5b4fc4;
+}
+.auth h1 {
+  margin: 9px 0 6px;
+  font-size: clamp(26px, 5vw, 36px);
+  letter-spacing: -0.045em;
+}
+.auth-heading > p:last-child {
+  font-size: 14px;
+  line-height: 1.7;
+  color: #5f6781;
+  margin: 0;
 }
 .tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 4px;
-  background: #eceef6;
-  padding: 4px;
-  border-radius: 14px;
   margin-bottom: 20px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #eceef6;
 }
 .tabs button {
+  min-height: 42px;
   border: 0;
+  border-radius: 9px;
   background: transparent;
-  padding: 10px;
-  border-radius: 11px;
-  color: #4e5572;
-  cursor: pointer;
-  font-weight: 650;
+  color: #565d7a;
   font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
 }
 .tabs button.active {
   background: #fff;
-  color: #20243a;
-  box-shadow: 0 1px 4px rgba(32, 36, 58, 0.08);
+  color: var(--ink);
+  box-shadow: 0 1px 4px rgba(24, 39, 31, 0.09);
 }
-.form {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+.field {
+  margin-bottom: 15px;
 }
-.form label {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  font-size: 13px;
-  font-weight: 650;
-  color: #5a617c;
+.field label {
+  display: block;
+  margin-bottom: 7px;
+  font-size: 14px;
+  font-weight: 690;
 }
 .optional {
-  margin-left: 8px;
-  color: #59617d;
-  font-weight: 500;
-  font-size: 12px;
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #7b8b80;
 }
-.form input {
+.field input {
   width: 100%;
-  border: 1px solid #d8dceb;
-  border-radius: 12px;
-  padding: 12px 14px;
-  font-size: 15px;
-  background: #fff;
-  color: #20243a;
+  min-width: 0;
+  min-height: 49px;
+  padding: 10px 13px;
+  border: 1px solid #dfe1ee;
+  border-radius: 9px;
+  background: #fbfbff;
+  color: var(--ink);
+  font-size: 16px;
+  font-family: inherit;
 }
-.form input:focus {
-  border-color: #6658df;
+.field input::placeholder {
+  color: #6b7290;
+  font-size: 14px;
 }
-.pw-wrap {
+.password-wrap {
   position: relative;
 }
-.pw-wrap input {
-  padding-right: 58px;
+.password-wrap input {
+  padding-right: 65px;
 }
-.pw-toggle {
+.password-wrap button {
   position: absolute;
-  right: 8px;
+  right: 3px;
   top: 50%;
   transform: translateY(-50%);
+  min-width: 49px;
+  min-height: 44px;
   border: 0;
-  background: transparent;
-  color: #6658df;
-  font-size: 12px;
-  font-weight: 700;
-  padding: 6px 8px;
-}
-.submit {
-  margin-top: 4px;
-  border: 0;
-  border-radius: 12px;
-  padding: 13px;
-  background: #6658df;
-  color: #fff;
-  font-weight: 750;
-  font-size: 15px;
-  cursor: pointer;
-  box-shadow: 0 8px 20px rgba(102, 88, 223, 0.22);
-}
-.submit:hover:not(:disabled) {
-  background: #574be0;
-}
-.submit:disabled {
-  opacity: 0.65;
-  cursor: wait;
-  box-shadow: none;
-}
-.err {
-  margin: 0;
-  color: #a65c42;
+  border-radius: 7px;
+  background: none;
+  color: #5448b8;
   font-size: 13px;
+  font-weight: 670;
+  cursor: pointer;
+}
+.password-wrap button:hover {
+  background: #efeaff;
+}
+.error {
+  margin-top: 6px;
+  color: #b3261e;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.form-error {
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #fdf0ef;
 }
 .demo-notice {
-  margin: 0;
-  color: #463bb8;
-  font-size: 12px;
-  font-weight: 600;
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #eef0ff;
+  color: #4a3fb0;
+  font-size: 13px;
 }
-.demo-box {
+.submit {
+  width: 100%;
+  min-height: 49px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 9px;
+  background: #6658df;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 720;
+  cursor: pointer;
+}
+.submit:hover:not(:disabled) {
+  background: #5246c4;
+}
+.submit:disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+.demo {
   margin-top: 22px;
-  padding-top: 18px;
-  border-top: 1px solid #e8eaf3;
+  padding: 12px 13px;
+  border: 1px solid #e2ddfa;
+  border-radius: 11px;
+  background: #f5f3ff;
 }
-.demo-title {
+.demo-head strong {
+  font-size: 13px;
+}
+.demo-head p {
+  margin: 3px 0 0;
+  color: #5f6781;
   font-size: 12px;
-  color: #59617d;
-  margin-bottom: 10px;
+  line-height: 1.5;
 }
 .demo-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
+  margin-top: 10px;
 }
 .demo-chip {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-  text-align: left;
-  border: 1px solid #e2e6f2;
+  min-height: 48px;
+  padding: 8px 10px;
+  border: 1px solid #d8d2f5;
+  border-radius: 8px;
   background: #fff;
-  border-radius: 12px;
-  padding: 10px 12px;
+  color: var(--ink);
+  text-align: left;
   cursor: pointer;
-  color: #20243a;
-  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 }
 .demo-chip b {
   font-size: 13px;
   font-weight: 700;
 }
 .demo-chip small {
-  color: #59617d;
+  color: #565d7a;
   font-size: 11px;
 }
 .demo-chip:hover {
-  border-color: #cfc8f5;
-  background: #f7f5ff;
+  background: #efeaff;
 }
 .demo-chip.active {
   border-color: #6658df;
-  background: #f2efff;
-  box-shadow: 0 0 0 2px rgba(102, 88, 223, 0.14);
+  box-shadow: 0 0 0 2px rgba(55, 116, 90, 0.12);
+}
+.preview-note,
+.auth-footer {
+  text-align: center;
+  font-size: 12px;
+  color: #5f6781;
+}
+.preview-note {
+  margin: 15px 0 0;
+}
+.auth-footer {
+  padding-block: 15px 23px;
+  border-top: 1px solid #e4e6f2;
 }
 
-@media (max-width: 900px) {
-  .login-page {
-    grid-template-columns: 1fr;
-  }
-  .login-story {
-    padding: 28px 22px 24px;
-    min-height: auto;
-  }
-  .login-story h1 {
-    font-size: 26px;
-    max-width: none;
-  }
-  .story-lead {
-    margin-bottom: 18px;
-  }
-  .story-points {
-    gap: 10px;
-  }
-  .story-foot {
-    padding-top: 20px;
-  }
-  .login-panel {
-    padding: 8px 18px 36px;
-    place-items: start center;
+@media (max-width: 940px) {
+  .shell {
+    width: calc(100% - 64px);
   }
 }
-@media (max-width: 520px) {
-  .demo-row {
-    grid-template-columns: 1fr;
+@media (max-width: 720px) {
+  .shell {
+    width: calc(100% - 40px);
+  }
+  .auth-header {
+    min-height: 68px;
+  }
+  .auth-main {
+    padding-block: 28px;
+  }
+  .auth-card {
+    border-radius: 17px;
+  }
+  .auth-footer {
+    padding-block: 13px;
+  }
+}
+@media (max-width: 350px) {
+  .shell {
+    width: calc(100% - 28px);
+  }
+  .brand small {
+    display: none;
+  }
+  .auth-card {
+    padding: 18px;
   }
 }
 </style>

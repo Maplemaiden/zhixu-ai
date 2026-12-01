@@ -68,6 +68,11 @@ function nextSuggestionPage() {
   pageIndex.value = (pageIndex.value + 1) % suggestionPages.length;
 }
 
+function isNearBottom() {
+  const el = logEl.value;
+  return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 72;
+}
+
 async function scrollBottom() {
   await nextTick();
   if (logEl.value) logEl.value.scrollTop = logEl.value.scrollHeight;
@@ -115,6 +120,7 @@ async function send() {
   messages.value.push({ role: "user", text: q });
   input.value = "";
   await scrollBottom();
+  let followReply = true;
   try {
     const res = await api.ask(q, "course", {
       section: null,
@@ -123,6 +129,7 @@ async function send() {
       signal: ctrl?.signal,
     });
     if (myId !== askReqId) return;
+    followReply = isNearBottom();
     const answer = res.answer || "暂时没有生成回答，请换个问法再试。";
     messages.value.push({
       role: "assistant",
@@ -133,6 +140,7 @@ async function send() {
     speakText(String(answer).replace(/[#*`$]/g, " ").replace(/\s+/g, " ").slice(0, 360));
   } catch (e) {
     if (myId !== askReqId || e?.name === "AbortError") return;
+    followReply = isNearBottom();
     error.value = e.message || String(e);
     messages.value.push({
       role: "assistant",
@@ -143,8 +151,14 @@ async function send() {
     if (myId === askReqId) {
       loading.value = false;
       askAbort = null;
-      await scrollBottom();
+      if (followReply) await scrollBottom();
     }
+  }
+}
+
+function retainComposerFocus(e) {
+  if (window.matchMedia("(max-width: 720px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse)").matches && document.activeElement === inputEl.value) {
+    e.preventDefault();
   }
 }
 
@@ -156,9 +170,10 @@ function onKeydown(e) {
   }
 }
 
-function speakLast() {
-  const last = [...messages.value].reverse().find((m) => m.role === "assistant");
-  if (last) speakText(String(last.text).replace(/\s+/g, " ").slice(0, 360));
+/** 口播某一条回答（替代原来底部的「口播上一条」） */
+function speakOne(m) {
+  if (!m || m.role !== "assistant") return;
+  speakText(String(m.text || "").replace(/\s+/g, " ").slice(0, 360));
 }
 
 function openRelated(topicId) {
@@ -204,14 +219,21 @@ defineExpose({ clearChat });
     <div class="ask-layout">
       <div class="ask-chat">
         <header class="ask-chat-head">
-          <div>
+          <div class="head-main">
             <h1>答疑空间</h1>
-            <p>《决策理论与方法》全课答疑 · 可从右侧进知识点</p>
+            <p>《决策理论与方法》全课答疑<span class="ask-desktop-hint"> · 可从右侧进知识点</span></p>
           </div>
           <div class="ask-chat-links">
             <button class="linkish" type="button" :disabled="!messages.length && !loading" @click="clearChat">清空</button>
             <button class="linkish" type="button" @click="emit('back')">回首页</button>
           </div>
+          <details class="ask-more">
+            <summary aria-label="更多操作">⋯</summary>
+            <div class="ask-more-menu">
+              <button type="button" :disabled="!messages.length && !loading" @click="clearChat">清空对话</button>
+              <button type="button" @click="emit('back')">回首页</button>
+            </div>
+          </details>
         </header>
 
         <div ref="logEl" class="chat-stage">
@@ -241,6 +263,14 @@ defineExpose({ clearChat });
           <div v-for="(m, i) in messages" :key="i" class="bubble-row" :class="{ mine: m.role === 'user' }">
             <div class="bubble-icon">{{ m.role === "user" ? "我" : "知" }}</div>
             <div class="bubble">
+              <button
+                v-if="m.role === 'assistant'"
+                class="bubble-speak"
+                type="button"
+                aria-label="口播这条回答"
+                title="口播这条回答"
+                @click="speakOne(m)"
+              >♪</button>
               <div
                 class="bubble-text"
                 v-html="renderRichText(m.text, { math: m.role !== 'user' })"
@@ -282,13 +312,15 @@ defineExpose({ clearChat });
               class="send-btn"
               type="button"
               :disabled="loading || !backendOk || !input.trim()"
+              :aria-label="loading ? '生成中' : '发送'"
+              @pointerdown="retainComposerFocus"
               @click="send"
             >
-              {{ loading ? "…" : "发送" }}
+              <span class="send-label">{{ loading ? "…" : "发送" }}</span>
+              <span class="send-arrow" aria-hidden="true">↑</span>
             </button>
           </div>
           <div class="composer-foot">
-            <button class="linkish" type="button" :disabled="!messages.length" @click="speakLast">口播上一条</button>
             <span class="composer-hint">Shift+Enter 换行</span>
           </div>
           <p v-if="error" class="err">{{ error }}</p>
@@ -748,7 +780,7 @@ defineExpose({ clearChat });
     margin-top: 3vh;
   }
 }
-@media (max-width: 720px) {
+@media (max-width: 720px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
   .composer-hint {
     display: none;
   }
@@ -756,4 +788,171 @@ defineExpose({ clearChat });
     font-size: 18px;
   }
 }
+@media (max-width: 720px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  .ask-space { height: auto; flex: 1; }
+  .ask-layout { grid-template-rows: minmax(0,1fr); gap: 0; }
+  .ask-aside, .ask-desktop-hint { display: none; }
+  .ask-chat { border-radius: 16px; }
+  .ask-chat-head { gap: 6px; align-items: center; padding: 6px 10px; }
+  .ask-chat-links { flex: none; gap: 6px; align-items: center; }
+  .ask-chat-links button, .composer-foot button { min-height: 44px; }
+  .chat-stage { padding: 10px; overscroll-behavior: contain; }
+  .welcome { margin: 12px auto 0; text-align: left; }
+  .welcome-lead { margin-bottom: 10px; }
+  .suggest-viewport { min-height: 0; }
+  .suggest-row { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: stretch; gap: 6px; }
+  .suggest-row .chip { min-height: 44px; padding: 6px; white-space: normal; }
+  .composer .suggest-row.compact { display: none; }
+  .bubble-row { gap: 6px; }
+  .bubble { min-width: 0; max-width: calc(100% - 42px); padding: 10px; }
+  .bubble-text :deep(.md-table-wrap), .bubble-text :deep(.katex-display) { max-width: 100%; overflow-x: auto; }
+  .composer { padding: 6px 8px; }
+  .composer-box { grid-template-columns: minmax(0, 1fr) auto; gap: 6px; padding: 6px; }
+  .composer textarea { min-width: 0; min-height: 44px; font-size: 16px; }
+  .send-btn { min-width: 56px; min-height: 44px; }
+}
+.send-arrow { display: none; }
+.ask-more { display: none; }
+.bubble { position: relative; }
+.bubble-speak {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid #e2e4ef;
+  border-radius: 50%;
+  background: #fff;
+  color: #6b7192;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.85;
+}
+.bubble-speak:hover {
+  color: var(--primary);
+  border-color: #cfc8f5;
+  opacity: 1;
+}
+.bubble-row.mine .bubble-speak { display: none; }
+
+@media (max-width: 720px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  /* 3.1 标题居中，操作收进「⋯」 */
+  .ask-chat-head {
+    position: relative;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 14px 44px 10px;
+  }
+  .ask-chat-head h1 { font-size: 19px; }
+  .ask-chat-head p { margin-top: 4px; }
+  .ask-chat-links { display: none; }
+  .ask-more { display: block; position: absolute; top: 8px; right: 8px; }
+  .ask-more summary {
+    list-style: none;
+    width: 36px;
+    height: 36px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 10px;
+    background: #f2f0fb;
+    color: #514199;
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .ask-more summary::-webkit-details-marker { display: none; }
+  /* 显式隐藏：作者写的 display:block 会覆盖 UA 对 details 收起的处理，避免留下不可见的空盒 */
+  .ask-more:not([open]) .ask-more-menu { display: none; }
+  .ask-more-menu {
+    position: absolute;
+    right: 0;
+    top: 40px;
+    z-index: 5;
+    min-width: 120px;
+    padding: 4px;
+    background: #fff;
+    border: 1px solid #e6e7f2;
+    border-radius: 12px;
+    box-shadow: 0 10px 24px rgba(32, 36, 58, 0.12);
+  }
+  .ask-more-menu button {
+    display: block;
+    width: 100%;
+    min-height: 42px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: #333a55;
+    font: inherit;
+    font-size: 14px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .ask-more-menu button:disabled { color: #b3b7c8; }
+
+  /* 3.2 预设问题竖排 */
+  .welcome .suggest-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    justify-items: stretch;
+  }
+  .welcome .suggest-row .chip {
+    width: 100%;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border-radius: 12px;
+    padding: 10px 14px;
+    text-align: left;
+    font-size: 14px;
+  }
+  .welcome .suggest-row .chip::after {
+    content: "›";
+    color: #9aa0bb;
+    font-size: 16px;
+    flex: none;
+  }
+
+  /* 3.3 发送按钮：44×44 圆形，与输入框底部对齐 */
+  .composer-box {
+    /* 居中而不是贴底：textarea 两行时按钮上下留白才会相等（原来 26/0） */
+    align-items: center;
+    padding: 8px 8px 8px 12px;
+    gap: 8px;
+  }
+  .composer-box textarea { min-height: 44px; padding: 10px 4px; }
+  .send-btn {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    padding: 0;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .send-label { display: none; }
+  .send-arrow { display: block; font-size: 18px; line-height: 1; }
+  .composer { padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); }
+  .composer-foot { display: none; }
+
+  /* 3.4 气泡口播按钮加大到可点 */
+  .bubble-speak {
+    width: 32px;
+    height: 32px;
+    top: 4px;
+    right: 4px;
+    font-size: 14px;
+  }
+  .bubble { padding-right: 42px; }
+}
+
 </style>

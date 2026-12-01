@@ -17,8 +17,10 @@ import AvatarPanel from "./components/AvatarPanel.vue";
 import CaseLab from "./components/CaseLab.vue";
 import LessonReadingPanel from "./components/LessonReadingPanel.vue";
 import LoginView from "./components/LoginView.vue";
+import LandingView from "./components/LandingView.vue";
 import PptClassroom from "./components/PptClassroom.vue";
 import SpiritFloat from "./components/SpiritFloat.vue";
+import MobileSpirit from "./components/MobileSpirit.vue";
 import { casesFor } from "./data/cases";
 import {
   chapters,
@@ -35,6 +37,32 @@ import { renderRichText } from "./utils/renderRichText";
 const { user, ready: authReady, isLoggedIn, bootstrap, login, register, logout } = useAuth();
 
 const view = ref("home");
+/** 未登录时的页面阶段：landing 宣传页 → login 登录页 */
+const authStage = ref("landing");
+const narrow = window.matchMedia("(max-width: 720px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse)");
+const mobileUI = ref(narrow.matches);
+const MOBILE_SPIRIT_KEY = "zhixu_mobile_spirit_enabled_v1";
+const mobileSpiritEnabled = ref(false);
+try { mobileSpiritEnabled.value = localStorage.getItem(MOBILE_SPIRIT_KEY) === "1"; } catch { /* optional */ }
+function setMobileSpirit(enabled) {
+  mobileSpiritEnabled.value = enabled;
+  try { localStorage.setItem(MOBILE_SPIRIT_KEY, enabled ? "1" : "0"); } catch { /* optional */ }
+}
+const mobileAsk = ref(false);
+const mobileAskTopic = ref("");
+const askDialogEl = ref(null);
+const viewportHeight = ref(null);
+function updateMobileViewport() {
+  mobileUI.value = narrow.matches;
+  viewportHeight.value = window.visualViewport?.height || window.innerHeight;
+  if (!mobileUI.value && mobileAsk.value) closeMobileAsk();
+}
+function closeMobileAsk() {
+  askDialogEl.value?.close();
+  mobileAsk.value = false;
+}
+watch(view, closeMobileAsk);
+
 const chapterFilter = ref("all");
 const search = ref("");
 const activeTopicId = ref("lecture_ch2");
@@ -317,6 +345,15 @@ function lectureProgress(topicId) {
   return Math.min(100, Math.round(base + (answered / total) * (100 - base)));
 }
 const { speaking, paused, currentLine, supported, stop, pause, resume, speakLines, speakText } = useSpeech();
+
+/** 记录页讲次行的次要信息：上次学到哪个环节 + 进度 */
+function reviewSubLabel(topicId) {
+  const p = store.progress[topicId];
+  if (!p) return "还没开始 · 从讲解进入";
+  const part = ["讲解", "案例 / 实验台", "做题答疑"][clampSection(p.section)];
+  const pct = lectureProgress(topicId);
+  return `上次学到 · ${part} · ${pct}%`;
+}
 
 const backendOk = computed(() => health.value?.ok === true);
 const current = computed(() => resolveTopicRef(activeTopicId.value));
@@ -726,6 +763,8 @@ async function handleLogout() {
   switchStoreUser("");
   clearTransientSessionState();
   view.value = "home";
+  // 登出后回到宣传页，而不是直接停在登录表单
+  authStage.value = "landing";
 }
 
 function teardownHeroObserver() {
@@ -777,7 +816,7 @@ function toggleFloatSpirit() {
 const spiritFloatVisible = computed(() => {
   if (!floatSpiritEnabled.value) return false;
   // 全屏答疑空间：右侧已有目录，不再叠浮层
-  if (view.value === "qa") return false;
+  if (view.value === "qa" || (mobileUI.value && view.value === "lesson")) return false;
   // 目录是索引页：浮层会压住卡片右下角主按钮，且此页无需就地提问
   if (view.value === "catalog") return false;
   // 课件页保留可展开知知（口播同步 + 就地追问）；可拖开避开缩略图条
@@ -877,6 +916,10 @@ async function initAuthenticatedSession() {
 }
 
 onMounted(async () => {
+  updateMobileViewport();
+  narrow.addEventListener("change", updateMobileViewport);
+  window.addEventListener("resize", updateMobileViewport);
+  window.visualViewport?.addEventListener("resize", updateMobileViewport);
   window.addEventListener("hashchange", applyStateFromHash);
   window.addEventListener("popstate", applyStateFromHash);
   await bootstrap();
@@ -890,6 +933,9 @@ onMounted(async () => {
   }
 });
 onUnmounted(() => {
+  narrow.removeEventListener("change", updateMobileViewport);
+  window.removeEventListener("resize", updateMobileViewport);
+  window.visualViewport?.removeEventListener("resize", updateMobileViewport);
   window.removeEventListener("hashchange", applyStateFromHash);
   window.removeEventListener("popstate", applyStateFromHash);
   teardownHeroObserver();
@@ -1094,6 +1140,15 @@ function useAskSuggestion(q) {
   });
 }
 function openAsk(preset) {
+  if (mobileUI.value && view.value === "lesson") {
+    if (preset) question.value = preset;
+    mobileAskTopic.value = lessonParts.value[section.value] || "本讲";
+    mobileAsk.value = true;
+    nextTick(() => {
+      if (askDialogEl.value && !askDialogEl.value.open) askDialogEl.value.showModal();
+    });
+    return;
+  }
   if (preset) question.value = preset;
   const id = resolveReadyTopicId(store.lastTopicId || activeTopicId.value || "lecture_ch2");
   if (view.value !== "lesson") openTopic(id, { section: QUIZ_SECTION, ask: true });
@@ -1412,7 +1467,16 @@ function runCoach(run) {
 
 <template>
   <div v-if="!authReady" class="boot-screen">正在恢复登录状态…</div>
-  <LoginView v-else-if="!isLoggedIn" :do-login="login" :do-register="register" />
+  <LandingView
+    v-else-if="!isLoggedIn && authStage === 'landing'"
+    @login="authStage = 'login'"
+  />
+  <LoginView
+    v-else-if="!isLoggedIn"
+    :do-login="login"
+    :do-register="register"
+    @back="authStage = 'landing'"
+  />
   <template v-else>
   <PptClassroom
     v-if="view === 'classroom' && activeDeck"
@@ -1421,8 +1485,14 @@ function runCoach(run) {
     @back="leaveClassroom"
     @open-topic="(id) => openTopic(id)"
     @speech="onClassroomSpeech"
-  />
-  <div v-else class="shell">
+  >
+    <template v-if="mobileUI" #mobile-assistant>
+      <button class="mobile-spirit-toggle" type="button" :aria-pressed="mobileSpiritEnabled" aria-label="显示悬浮知知"
+        @click="setMobileSpirit(!mobileSpiritEnabled)">知知</button>
+    </template>
+  </PptClassroom>
+  <div v-else class="shell" :class="{ 'mobile-qa': view === 'qa' }"
+    :style="viewportHeight ? { '--mobile-visible-height': viewportHeight + 'px' } : null">
     <aside class="sidebar desktop-only" :class="{ collapsed: sidebarCollapsed }">
       <div class="brand">
         <div class="brand-mark">知</div>
@@ -1528,9 +1598,13 @@ function runCoach(run) {
           <small>{{ view === "lesson" ? current?.topic?.title || "学习中" : crumb }}</small>
         </div>
       </div>
-      <button class="m-user-chip" type="button" @click="handleLogout" title="退出登录">
-        {{ (user?.display_name || user?.username || "学").slice(0, 1) }}
-      </button>
+      <div class="mobile-header-actions">
+        <button class="mobile-spirit-toggle" type="button" :aria-pressed="mobileSpiritEnabled" aria-label="显示悬浮知知"
+          @click="setMobileSpirit(!mobileSpiritEnabled)">知知</button>
+        <button class="m-user-chip" type="button" @click="handleLogout" title="退出登录" aria-label="退出登录">
+          {{ (user?.display_name || user?.username || "学").slice(0, 1) }}
+        </button>
+      </div>
     </header>
 
     <main class="main">
@@ -1565,19 +1639,22 @@ function runCoach(run) {
                   <span class="hero-mark">知</span>
                   <strong>知序 AI</strong>
                 </div>
-                <p class="hero-eyebrow">{{ homeContinue.eyebrow }}</p>
-                <h1>{{ homeContinue.headline }}</h1>
+                <p class="hero-eyebrow desktop-only">{{ homeContinue.eyebrow }}</p>
+                <p class="hero-eyebrow mobile-only">按自己的节奏学</p>
+                <h1 class="desktop-only">{{ homeContinue.headline }}</h1>
+                <h1 class="mobile-only">{{ homeContinue.title }}</h1>
                 <div class="hero-buttons">
-                  <button class="btn" type="button" @click="go('catalog')">开始学习</button>
+                  <button class="btn" type="button" @click="go('catalog')"><span class="desktop-only">开始学习</span><span class="mobile-only">查看全部课程</span></button>
                   <div class="hero-continue">
                     <button
                       class="btn btn-primary"
                       type="button"
                       @click="openTopic(homeContinue.topicId, { resume: true })"
                     >
-                      继续学习 →
-                    </button>
-                    <span class="hero-continue-from">从「{{ homeContinue.continueFrom }}」继续</span>
+                      {{ mobileUI && !store.progress[homeContinue.topicId] ? "开始本讲 →" : "继续学习 →" }}
+                     </button>
+                    <span class="hero-continue-from desktop-only">从「{{ homeContinue.continueFrom }}」继续</span>
+                     <span class="hero-continue-from mobile-only">{{ store.progress[homeContinue.topicId] ? `上次学到 · ${["讲解", "案例 / 实验台", "做题答疑"][clampSection(store.progress[homeContinue.topicId].section)]}` : "从讲解开始，读完可以做题或提问" }}</span>
                   </div>
                 </div>
               </div>
@@ -1694,6 +1771,7 @@ function runCoach(run) {
         <!-- LESSON -->
         <template v-else-if="view === 'lesson'">
           <div class="workspace-header">
+            <button class="btn mobile-only mobile-back" type="button" @click="go('catalog')">‹ 返回目录</button>
             <div>
               <div class="eyebrow">课程学习 · 整讲学习台</div>
               <h1 class="h1">{{ current?.chapter?.title || current?.topic?.title }}</h1>
@@ -1717,7 +1795,7 @@ function runCoach(run) {
                   <span class="step-dot-label">{{ name }}</span>
                 </button>
               </div>
-              <button class="btn" type="button" @click="go('catalog')">返回目录</button>
+              <button class="btn desktop-only" type="button" @click="go('catalog')">返回目录</button>
             </div>
           </div>
 
@@ -1812,7 +1890,8 @@ function runCoach(run) {
               </div>
 
               <!-- 做题答疑：小测 + 追问 -->
-              <div class="lesson-body" v-if="section !== 0 && section !== LAB_SECTION">
+              <div class="lesson-body" v-if="section === QUIZ_SECTION || mobileAsk" :class="{ 'ask-only': section !== QUIZ_SECTION }">
+                <template v-if="section === QUIZ_SECTION">
                 <h2>做题答疑</h2>
 
                 <h3 class="teach-h3">小测</h3>
@@ -1843,14 +1922,15 @@ function runCoach(run) {
                     }"
                   >
                     <input type="radio" :value="key" v-model="quizChoice" :disabled="quizChecked" />
-                    <b>{{ key }}</b> {{ text }}
+                    <b>{{ key }}</b> <span>{{ text }}</span>
                   </label>
-                  <div v-if="quizChecked" class="feedback" :class="quizFeedback?.correct ? 'good' : 'bad'">
+                  <div class="quiz-after-options">
+                  <div v-if="quizChecked" class="feedback" role="status" :class="quizFeedback?.correct ? 'good' : 'bad'">
                     <b>{{ quizFeedback?.correct ? "回答正确" : "本题需要再巩固" }}</b><br />
                     {{ quizFeedback?.reason }}
                   </div>
                   <p v-if="quizHint" class="quiz-hint">{{ quizHint }}</p>
-                  <div v-if="!quizChecked" style="display: flex; gap: 8px; flex-wrap: wrap">
+                  <div v-if="!quizChecked" class="quiz-actions">
                     <button
                       class="btn btn-primary"
                       type="button"
@@ -1861,7 +1941,7 @@ function runCoach(run) {
                     </button>
                     <button class="btn" type="button" @click="openAsk(sectionAskPreset())">先追问再作答</button>
                   </div>
-                  <div v-else style="display: flex; gap: 8px; flex-wrap: wrap">
+                  <div v-else class="quiz-actions">
                     <!-- 「返回讲解重听」由底部 coach-bar 提供，此处不再重复 -->
                     <button class="btn" type="button" @click="resetQuiz">重做本题</button>
                     <button
@@ -1873,11 +1953,25 @@ function runCoach(run) {
                       下一题
                     </button>
                   </div>
+                 </div>
                 </div>
                 <div v-else class="empty">暂无选择题</div>
 
-                <h3 class="teach-h3">答疑</h3>
-                <section class="ask-inline ask-inline-open">
+                <h3 class="teach-h3" v-show="!mobileAsk">答疑</h3>
+                </template>
+                <Teleport to="body">
+                <dialog ref="askDialogEl" class="mobile-ask-dialog" aria-labelledby="mobile-ask-title"
+                  :style="viewportHeight ? { '--mobile-visible-height': viewportHeight + 'px' } : null"
+                  @cancel.prevent="closeMobileAsk" @close="mobileAsk = false">
+                  <header class="mobile-ask-header">
+                    <div><h2 id="mobile-ask-title">问知知</h2><p>{{ current?.topic?.title }} · {{ mobileAskTopic }}</p></div>
+                    <button class="btn" type="button" autofocus @click="closeMobileAsk">返回原处</button>
+                  </header>
+                  <div class="mobile-dialog-content" />
+                </dialog>
+                </Teleport>
+                <Teleport to=".mobile-dialog-content" :disabled="!mobileAsk || !askDialogEl">
+                <section v-if="section === QUIZ_SECTION || mobileAsk" class="ask-inline ask-inline-open">
                   <div class="ask-suggest-row">
                     <button
                       v-for="q in askSuggestions"
@@ -1933,6 +2027,7 @@ function runCoach(run) {
                     口播回答
                   </button>
                 </section>
+                </Teleport>
               </div>
 
               <div class="coach-bar">
@@ -1959,6 +2054,7 @@ function runCoach(run) {
             </section>
 
             <AvatarPanel
+              v-if="!mobileUI"
               class="avatar-panel"
               :speaking="speaking"
               :paused="paused"
@@ -2035,9 +2131,12 @@ function runCoach(run) {
                 </button>
               </div>
               <div v-if="reviewTab === 'summary'">
-                <div class="concept-box" v-for="t in readyTopics()" :key="t.id" style="margin-bottom: 12px">
-                  <h4>{{ t.title }}</h4>
-                  <button class="btn btn-small btn-soft" style="margin-top: 8px" type="button" @click="openTopic(t.id)">
+                <div class="concept-box" v-for="t in readyTopics()" :key="t.id">
+                  <div class="cb-main">
+                    <h4>{{ t.title }}</h4>
+                    <p class="cb-sub">{{ reviewSubLabel(t.id) }}</p>
+                  </div>
+                  <button class="btn btn-small btn-soft cb-go" type="button" @click="openTopic(t.id)">
                     进入
                   </button>
                 </div>
@@ -2087,20 +2186,21 @@ function runCoach(run) {
     </main>
 
     <nav class="m-bottom-nav mobile-only" aria-label="手机底部导航">
-      <button type="button" class="m-bottom-item" :class="{ active: view === 'home' }" @click="go('home')">
+      <button type="button" class="m-bottom-item" :aria-current="view === 'home' ? 'page' : undefined" :class="{ active: view === 'home' }" @click="go('home')">
         <span class="m-ico">⌂</span>
         <span>首页</span>
       </button>
       <button
         type="button"
         class="m-bottom-item"
+        :aria-current="view === 'catalog' || view === 'lesson' ? 'page' : undefined"
         :class="{ active: view === 'catalog' || view === 'lesson' }"
         @click="go('catalog')"
       >
         <span class="m-ico">书</span>
         <span>课程</span>
       </button>
-      <button type="button" class="m-bottom-item" :class="{ active: view === 'qa' }" @click="openQaSpace()">
+      <button type="button" class="m-bottom-item" :aria-current="view === 'qa' ? 'page' : undefined" :class="{ active: view === 'qa' }" @click="openQaSpace()">
         <span class="m-ico">问</span>
         <span>答疑</span>
       </button>
@@ -2108,6 +2208,7 @@ function runCoach(run) {
         type="button"
         class="m-bottom-item"
         :class="{ active: view === 'review' }"
+        :aria-current="view === 'review' ? 'page' : undefined"
         @click="go('review')"
       >
         <span class="m-ico">记</span>
@@ -2116,7 +2217,26 @@ function runCoach(run) {
     </nav>
   </div>
 
+  <MobileSpirit
+    v-if="mobileUI"
+    :enabled="mobileSpiritEnabled"
+    :backend-ok="backendOk"
+    :context-key="view === 'classroom' ? `classroom:${activeDeck?.topicId}` : view === 'lesson' ? `lesson:${activeTopicId}:${section}` : view"
+    :context-title="view === 'classroom' ? activeDeck?.chapterTitle + ' · 课件讲解' : view === 'lesson' ? (current?.topic?.title || '') + ' · ' + (lessonParts[section] || '') : '全课答疑'"
+    :method-id="view === 'lesson' ? methodId : view === 'classroom' && activeDeck ? (resolveTopicRef(activeDeck.topicId)?.topic?.methodId || activeDeck.topicId) : 'course'"
+    :section="view === 'lesson' ? section : null"
+    :section-label="view === 'lesson' ? lessonParts[section] : view === 'classroom' ? '课件讲解' : '全课答疑'"
+    :bottom-reserve="view === 'classroom' ? 120 : 72"
+    :can-listen="view === 'classroom' || view === 'lesson'"
+    :speaking="view === 'classroom' ? classroomSpeaking : speaking"
+    :paused="view === 'classroom' ? classroomPaused : paused"
+    :line="view === 'classroom' ? classroomLine : currentLine"
+    @hide="setMobileSpirit(false)"
+    @listen="view === 'classroom' ? pptRef?.toggleNarration() : speaking ? (paused ? onResume() : onPause()) : playSection()"
+    @stop="stopSpiritExternal"
+  />
   <SpiritFloat
+    v-else
     :visible="spiritFloatVisible"
     :context-id="view === 'classroom' && activeDeck ? activeDeck.topicId : store.lastTopicId || activeTopicId || 'lecture_ch2'"
     :backend-ok="backendOk"
@@ -4071,7 +4191,7 @@ function runCoach(run) {
 }
 
 /* —— 手机端（对齐原型：顶栏 + 底栏 + 单列可读） —— */
-@media (max-width: 720px) {
+@media (max-width: 720px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
   .desktop-only {
     display: none !important;
   }
@@ -4551,4 +4671,175 @@ function runCoach(run) {
 .msg-meta {
   color: #6b7290;
 }
+.quiz-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.ask-only { display: none; }
+.mobile-ask-dialog:not([open]) { display: none; }
+@media (max-width: 720px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  .m-user-chip { width: 44px; height: 44px; }
+  .mobile-header-actions { display: flex; flex: none; align-items: center; gap: 6px; }
+  .mobile-spirit-toggle { min-height: 44px; flex: none; padding: 0 9px; border: 1px solid #ded8f5; border-radius: 10px; background: #fff; color: #514199; font: inherit; font-size: 13px; font-weight: 750; cursor: pointer; }
+  .mobile-spirit-toggle[aria-pressed="true"] { background: #eee9ff; }
+  .content.home-mode { padding-bottom: calc(88px + env(safe-area-inset-bottom)); }
+  .hero.hero-compact { display: block; }
+  .hero.hero-compact .hero-art, .hero.hero-compact .hero-brand { display: none; }
+  .hero.hero-compact .hero-copy { padding: 20px 16px 16px; }
+  .hero.hero-compact .hero-buttons { display: flex; flex-direction: column; align-items: stretch; }
+  .hero-continue { order: -1; align-items: stretch; }
+  .hero-continue-from { order: -1; margin-block: 0 6px; }
+  .hero-buttons .btn, .topic-card .btn, .note-actions .btn, .coach-actions .btn { min-height: 44px; }
+  .topic-card { display: flex; flex-direction: column; }
+  .topic-card > :last-child { margin-top: auto; }
+  .workspace-header .mobile-back { align-self: flex-start; align-items: center; min-height: 44px; }
+  .workspace-header .tiny { font-size: 13px; }
+  .workspace-actions .step-dots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; gap: 4px; }
+  .workspace-actions .step-dot { min-height: 44px; min-width: 0; padding: 4px 2px; display: flex; justify-content: center; gap: 4px; }
+  .step-dot-label { max-width: none; overflow: visible; white-space: normal; }
+  .step-dot .num { flex: none; }
+  .lesson-body p, .lesson-md, .intro-plain { font-size: 16px; line-height: 1.75; }
+  .lesson-card, .msg-content, .message > div:last-child { min-width: 0; }
+  .lesson-md, .msg-content { overflow-wrap: anywhere; }
+  .quiz .option { display: grid; grid-template-columns: auto auto minmax(0,1fr); align-items: start; gap: 8px; min-height: 44px; }
+  .quiz .option input { margin-top: 3px; }
+  .quiz-after-options { display: flex; flex-direction: column; }
+  .quiz-after-options .quiz-actions { order: -1; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .quiz-actions .btn { min-height: 44px; padding-inline: 6px; }
+  .quiz-actions .btn-primary { grid-column: 1; grid-row: 1; }
+  .mobile-qa { height: var(--mobile-visible-height, 100dvh); min-height: 0; }
+  .mobile-qa .m-app-header, .mobile-qa .m-status-bar { flex: none; }
+  .mobile-qa .main { min-height: 0; display: flex; flex-direction: column; }
+  .mobile-qa .content.qa-mode { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 8px 10px calc(68px + env(safe-area-inset-bottom)); }
+  .mobile-qa:has(.composer textarea:focus) .m-bottom-nav { display: none !important; }
+  .mobile-qa:has(.composer textarea:focus) .content.qa-mode { padding-bottom: 4px; }
+  .mobile-qa:has(.composer textarea:focus) .m-app-header,
+  .mobile-qa:has(.composer textarea:focus) .m-status-bar { display: none !important; }
+  .mobile-ask-dialog { width: min(calc(100% - 20px), 520px); max-width: none; max-height: calc(var(--mobile-visible-height, 100dvh) - 20px); margin: auto; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); color: var(--ink); background: #fff; overflow: auto; }
+  .mobile-ask-dialog::backdrop { background: rgba(24, 38, 63, .46); }
+  .mobile-ask-header { display: flex; align-items: start; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .mobile-ask-header h2 { margin: 0; font-size: 18px; }
+  .mobile-ask-header p { margin: 4px 0; font-size: 13px; color: var(--muted); }
+  .mobile-ask-header .btn { min-height: 44px; flex: none; }
+  .mobile-ask-dialog .chatlog.ask-log { max-height: min(32vh, 240px); }
+  .mobile-ask-dialog .composer-footer, .composer-box .composer-footer { flex-direction: row; justify-content: flex-end; }
+  .composer-box .composer-footer .btn { width: auto; min-height: 44px; min-width: 64px; }
+  .composer-box textarea { font-size: 16px; }
+}
+@media (max-width: 720px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  /* 2.1 首页两个按钮整行 —— 根因：.hero-copy 是 flex + align-items:flex-start，
+     .hero-buttons 被收缩到内容宽度（实测仅 165px） */
+  .hero.hero-compact .hero-copy {
+    align-items: stretch;
+  }
+  .hero-buttons,
+  .hero.hero-compact .hero-buttons {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+    gap: 10px;
+  }
+  .hero-buttons > .btn,
+  .hero-continue,
+  .hero-continue .btn {
+    width: 100%;
+  }
+  .hero-continue {
+    order: -1;               /* 「继续学习」在主按钮位置（上） */
+  }
+  .hero-buttons .btn {
+    justify-content: center;
+    text-align: center;
+  }
+  /* 「上次学到 · 讲解」移到按钮下方居中 */
+  .hero-continue-from {
+    order: 1;
+    text-align: center;
+    margin-block: 2px 0;
+    max-width: none;
+  }
+
+  /* 2.2 预设问题竖排，一行一个，填住下方空白 */
+  .home-ask-presets {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+    gap: 8px;
+    justify-content: stretch;
+  }
+  .home-ask-presets .chip {
+    width: 100%;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border-radius: 12px;
+    padding: 10px 14px;
+    text-align: left;
+    font-size: 14px;
+  }
+  .home-ask-presets .chip::after {
+    content: "›";
+    color: #9aa0bb;
+    font-size: 16px;
+    line-height: 1;
+    flex: none;
+  }
+}
+
+/* 记录页讲次行：桌面也用小圆角，避免手机上沿用过大的 concept-box */
+.concept-box .cb-main { min-width: 0; }
+.concept-box .cb-sub {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: #6b7290;
+  line-height: 1.45;
+}
+.concept-box .cb-go { flex: none; }
+
+@media (max-width: 720px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  /* 4.1 三个标签等分，不横向滚动 */
+  .review-main .tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    overflow: visible;
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+  }
+  .review-main .tab {
+    flex: none;
+    min-width: 0;
+    padding: 10px 4px;
+    font-size: 12px;
+    line-height: 1.3;
+    text-align: center;
+    white-space: normal;
+    word-break: keep-all;
+  }
+
+  /* 4.2 讲次卡改列表行：左标题+副信息，右「进入」 */
+  .concept-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    margin: 0 0 6px;
+    border-radius: 12px;
+  }
+  .concept-box:last-child { margin-bottom: 0; }
+  .concept-box h4 {
+    margin: 0;
+    font-size: 15px;
+    line-height: 1.4;
+    color: #2a3148;
+  }
+  .concept-box .cb-sub { margin-top: 3px; }
+  .concept-box .cb-go {
+    min-height: 38px;
+    padding: 0 16px;
+    margin: 0 !important;
+  }
+}
+
 </style>

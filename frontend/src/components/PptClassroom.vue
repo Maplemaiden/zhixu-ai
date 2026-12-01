@@ -28,7 +28,7 @@ const lastCaption = ref("");
 const fullAnswer = ref("");
 const captionExpanded = ref(false);
 const thumbWindowMax = ref(12);
-const { speaking, paused, currentLine, stop: stopSpeech, speakLines } = useSpeech();
+const { speaking, paused, currentLine, stop: stopSpeech, speakLines, pause, resume } = useSpeech();
 let advanceTimer = null;
 let stageRo = null;
 let thumbRo = null;
@@ -340,6 +340,11 @@ onBeforeUnmount(() => {
 
 defineExpose({
   stopAll: stopAuto,
+  toggleNarration() {
+    if (!speaking.value) narrateCurrent();
+    else if (paused.value) resume();
+    else pause();
+  },
 });
 </script>
 
@@ -350,6 +355,7 @@ defineExpose({
         <button class="back-btn" type="button" @click="stopAuto(); $emit('back')">← 返回</button>
         <div class="brand"><i>知</i><span>知序 AI</span></div>
         <span class="crumb">{{ deck.chapterTitle }} · 课件讲解</span>
+        <slot name="mobile-assistant" />
       </div>
       <div class="top-right">
         <div class="mode-switch">
@@ -1121,6 +1127,14 @@ defineExpose({
   }
 }
 
+@media (max-width: 720px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  .ppt-top:has(.mobile-spirit-toggle) { gap: 6px; padding-inline: 8px; }
+  .ppt-top:has(.mobile-spirit-toggle) .top-left,
+  .ppt-top:has(.mobile-spirit-toggle) .top-right { gap: 5px; }
+  .ppt-top:has(.mobile-spirit-toggle) .brand,
+  .ppt-top:has(.mobile-spirit-toggle) .crumb { display: none; }
+  .ppt-top:has(.mobile-spirit-toggle) .top-right > .linkish { display: none; }
+}
 @media (max-width: 640px) {
   .ppt-body {
     grid-template-columns: 1fr;

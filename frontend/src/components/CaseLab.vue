@@ -656,6 +656,7 @@ watch(
                 </p>
 
                 <div class="lab-sub">决策矩阵</div>
+                <div class="decision-matrix-scroll" role="region" aria-label="决策矩阵" tabindex="0">
                 <table class="lab-table">
                   <thead>
                     <tr>
@@ -679,6 +680,7 @@ watch(
                     </tr>
                   </tbody>
                 </table>
+                </div>
                 <div v-if="!matrixOk" class="prob-meta bad">请填完整决策矩阵，不能留空。</div>
               </template>
 
@@ -1249,5 +1251,14 @@ watch(
   .lab-grid {
     grid-template-columns: 1fr;
   }
+}
+@media (max-width: 720px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  .lab-grid { grid-template-columns: minmax(0, 1fr); }
+  .lab-block { min-width: 0; padding: 10px; }
+  .field-row select, .field-row input { min-width: 0; }
+  .decision-matrix-scroll { max-width: 100%; overflow-x: auto; }
+  .lab-actions .btn, .weight-num { min-height: 44px; }
+  .weight-row { grid-template-columns: minmax(0, 1fr) 78px; }
+  .weight-range { min-width: 0; min-height: 28px; }
 }
 </style>
