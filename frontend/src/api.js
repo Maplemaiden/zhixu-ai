@@ -146,4 +146,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  ttsVoices: () => request("/tts/voices"),
+  ttsDeskMap: () => request("/tts/desk_map"),
+  ttsSpeak: (text, extra = {}) =>
+    request("/tts/speak", {
+      method: "POST",
+      body: JSON.stringify({
+        text,
+        voice: extra.voice ?? undefined,
+        language_type: extra.languageType ?? undefined,
+        rate: extra.rate ?? undefined,
+      }),
+    }),
 };

@@ -668,12 +668,18 @@ function pickStoryChoice(name) {
     if (name !== storyGuessForResult.value) restoreStoryPayload();
     guessPick.value = name;
     storyFeedback.value = storyGuessNote.value;
-    emit("speak", [`你选了${name}。`, storyGuessNote.value]);
+    emit("speak", {
+      clips: ["G05"],
+      lines: [`你选了${name}。`, storyGuessNote.value].filter(Boolean),
+    });
     return;
   }
   const hit = q.answer === name;
   storyFeedback.value = hit ? q.explainHit || "" : q.explainMiss || "";
-  emit("speak", [storyFeedback.value].filter(Boolean));
+  emit("speak", {
+    clips: ["G05", hit ? "G06" : "G07"],
+    lines: [storyFeedback.value].filter(Boolean),
+  });
 }
 
 function prevStoryQ() {
@@ -743,10 +749,10 @@ async function enterStoryExplain() {
   const res = baselineResult.value;
   const hit = !isAllEqualResult(res) && res?.best === guessPick.value;
   const exp = storyExplain.value;
-  emit("speak", [
-    hit ? exp?.speakHit : exp?.speakMiss,
-    exp?.lead,
-  ].filter(Boolean));
+  emit("speak", {
+    clips: [hit ? "G06" : "G07"],
+    lines: [hit ? exp?.speakHit : exp?.speakMiss, exp?.lead].filter(Boolean),
+  });
 }
 
 function restartStory() {
@@ -764,14 +770,20 @@ async function pickGuess(name) {
   const best = res?.best || "";
   const tied = isAllEqualResult(res);
   const hit = !tied && best === name;
-  emit("speak", [
-    tied
-      ? `你选了${name}。各方案得分一样，分不出唯一最优。`
+  const feedbackClip = tied ? "G09" : hit ? "G06" : "G07";
+  emit("speak", {
+    clips: ["G05", feedbackClip],
+    lines: [
+      tied
+        ? `你选了${name}。各方案得分一样，分不出唯一最优。`
         : hit
-        ? `你选对了。按计算结果也是${best}。`
-        : `你选了${name}。按计算结果是${best}。`,
-    flipSpec.value ? `接下来只拖「${draft.value?.states?.[flipSpec.value.stateIndex] || "销路好"}」的概率，看最优会不会翻成${flipSpec.value.toBest}。` : "",
-  ].filter(Boolean));
+          ? `你选对了。按计算结果也是${best}。`
+          : `你选了${name}。按计算结果是${best}。`,
+      flipSpec.value
+        ? `接下来只拖「${draft.value?.states?.[flipSpec.value.stateIndex] || "销路好"}」的概率，看最优会不会翻成${flipSpec.value.toBest}。`
+        : "",
+    ].filter(Boolean),
+  });
 }
 
 function startFlip() {

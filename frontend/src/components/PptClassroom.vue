@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api } from "../api";
-import { useSpeech } from "../composables/useSpeech";
+import { prefetchLinesSerial, useSpeech } from "../composables/useSpeech";
 import { renderRichText } from "../utils/renderRichText";
 
 /** 课件设计稿尺寸（16:9），主舞台与缩略图按此等比缩放 */
@@ -30,6 +30,9 @@ const captionExpanded = ref(false);
 const thumbWindowMax = ref(12);
 const { speaking, paused, currentLine, stop: stopSpeech, speakLines, pause, resume } = useSpeech();
 let advanceTimer = null;
+let nextPagePrefetchTimer = null;
+/** @type {(() => void) | null} */
+let cancelNextPagePrefetch = null;
 let stageRo = null;
 let thumbRo = null;
 let askSeq = 0;
@@ -59,7 +62,7 @@ function emitSpeech() {
   });
 }
 
-/** 这一页要讲的话；来自 knowledge/narration，未导入时只报页码 */
+/** 这一页要讲的话；来自 knowledge/narration（已按句拆好），未导入时只报页码 */
 function lectureLines(s, pageIndex = 0) {
   if (!s) return [];
   if (Array.isArray(s.narration) && s.narration.length) {
@@ -88,7 +91,27 @@ function narrateCurrent() {
   captionExpanded.value = false;
   const lines = lectureLines(slide.value, current.value);
   if (!lines.length) return;
+  // 按句口播：首句先返回先播，勿拼成整页一块请求
   speakLines(lines);
+}
+
+/** 进当前页后：串行按句预取下一页（低优先级，不堵本页首句；不整页并行） */
+function schedulePrefetchNextPage(pageIndex) {
+  if (nextPagePrefetchTimer) {
+    clearTimeout(nextPagePrefetchTimer);
+    nextPagePrefetchTimer = null;
+  }
+  cancelNextPagePrefetch?.();
+  cancelNextPagePrefetch = null;
+  const next = slides.value[pageIndex + 1];
+  if (!next) return;
+  const lines = lectureLines(next, pageIndex + 1);
+  if (!lines.length) return;
+  // 本页首句（静态开场）先出声；约 1s 后再按句预取下一页，避免抢带宽
+  nextPagePrefetchTimer = setTimeout(() => {
+    nextPagePrefetchTimer = null;
+    cancelNextPagePrefetch = prefetchLinesSerial(lines);
+  }, 1000);
 }
 
 function clearAdvance() {
@@ -134,6 +157,7 @@ function go(i) {
   fullAnswer.value = "";
   captionExpanded.value = false;
   narrateCurrent();
+  schedulePrefetchNextPage(i);
   scrollActiveThumb();
 }
 
@@ -262,7 +286,9 @@ function bootDeck() {
   lastCaption.value = "";
   fullAnswer.value = "";
   captionExpanded.value = false;
+  // 先播本页：首句合成完立刻播，不坐等整页；开场句会进模块级缓存供换讲复用
   narrateCurrent();
+  schedulePrefetchNextPage(0);
   scrollActiveThumb();
   nextTick(() => {
     fitStage();
@@ -332,6 +358,12 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopAuto();
+  if (nextPagePrefetchTimer) {
+    clearTimeout(nextPagePrefetchTimer);
+    nextPagePrefetchTimer = null;
+  }
+  cancelNextPagePrefetch?.();
+  cancelNextPagePrefetch = null;
   emit("speech", { speaking: false, line: "" });
   stageRo?.disconnect();
   thumbRo?.disconnect();

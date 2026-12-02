@@ -1,0 +1,353 @@
+"""阿里云百炼 Qwen3-TTS（非实时）合成。
+
+语速：qwen3-tts-flash 服务端不支持 rate，合成后用本地 ffmpeg atempo 变速（音色仍为 Cherry 等）。
+缓存：按「模型+音色+语种+语速+正文」内容哈希落盘，命中则不再打云端。
+"""
+from __future__ import annotations
+
+import hashlib
+import subprocess
+from pathlib import Path
+
+import httpx
+
+from app.config import ROOT, get_settings
+
+# 官方单次 text 上限 600 字符；略留余量
+_TTS_MAX_CHARS = 580
+_CACHE_DIR = ROOT / "backend" / "data" / "tts_cache"
+
+# 知知默认可用音色（产品里可覆写 voice）
+VOICE_PRESETS = {
+    "Cherry": "芊悦 · 阳光亲切女声",
+    "Serena": "苏瑶 · 温柔女声",
+    "Ethan": "晨煦 · 温暖男声",
+    "Maia": "四月 · 知性温柔女声",
+    "Elias": "墨讲师 · 知识讲解",
+    "Neil": "阿闻 · 新闻播报男声",
+}
+
+
+def available() -> bool:
+    return bool(get_settings().dashscope_api_key.strip())
+
+
+def _plain_text(text: str) -> str:
+    import re
+
+    s = str(text or "")
+    s = re.sub(r"\$\$[\s\S]+?\$\$", " ", s)
+    s = re.sub(r"\$[^$\n]+?\$", lambda m: re.sub(r"[$\\{}^_]", " ", m.group(0)), s)
+    s = re.sub(r"[#*`>~]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _chunk_text(text: str, limit: int = _TTS_MAX_CHARS) -> list[str]:
+    t = _plain_text(text)
+    if not t:
+        return []
+    if len(t) <= limit:
+        return [t]
+    chunks: list[str] = []
+    buf = ""
+    parts = re_split_keep(t)
+    for p in parts:
+        if not p:
+            continue
+        if len(p) > limit:
+            if buf:
+                chunks.append(buf)
+                buf = ""
+            for i in range(0, len(p), limit):
+                chunks.append(p[i : i + limit])
+            continue
+        if buf and len(buf) + len(p) > limit:
+            chunks.append(buf)
+            buf = p
+        else:
+            buf += p
+    if buf:
+        chunks.append(buf)
+    return chunks
+
+
+def re_split_keep(text: str) -> list[str]:
+    import re
+
+    return re.split(r"(?<=[。！？；;!?\n])", text)
+
+
+def _clamp_rate(rate: float | None, default: float = 1.0) -> float:
+    try:
+        r = float(default if rate is None else rate)
+    except (TypeError, ValueError):
+        r = default
+    return max(0.5, min(2.0, round(r, 2)))
+
+
+def content_cache_key(
+    piece: str,
+    *,
+    voice: str,
+    language_type: str,
+    rate: float,
+    model: str,
+) -> str:
+    """与前端 plainForTts 对齐后的正文 → 稳定文件名哈希。"""
+    raw = f"{model}|{voice}|{language_type}|{rate:.2f}|{piece}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _cache_paths_for_key(key: str, rate: float) -> list[Path]:
+    """可能的命中文件（按优先顺序）。"""
+    need_rate = abs(float(rate) - 1.0) >= 0.03
+    if need_rate:
+        return [_CACHE_DIR / f"h_{key}_r{rate}.mp3"]
+    return [
+        _CACHE_DIR / f"h_{key}.wav",
+        _CACHE_DIR / f"h_{key}.mp3",
+        _CACHE_DIR / f"h_{key}_r{rate}.mp3",
+    ]
+
+
+def lookup_cached_url(
+    piece: str,
+    *,
+    voice: str,
+    language_type: str,
+    rate: float,
+    model: str,
+) -> str | None:
+    key = content_cache_key(piece, voice=voice, language_type=language_type, rate=rate, model=model)
+    for path in _cache_paths_for_key(key, rate):
+        if path.is_file() and path.stat().st_size > 0:
+            return f"/tts/file/{path.name}"
+    return None
+
+
+def _ffmpeg_exe() -> str:
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception as e:
+        raise RuntimeError("未安装 imageio-ffmpeg，无法本地调语速") from e
+
+
+async def _download_bytes(client: httpx.AsyncClient, url: str) -> bytes:
+    res = await client.get(url, timeout=60.0, follow_redirects=True)
+    res.raise_for_status()
+    return res.content
+
+
+def _atempo_file(src: Path, dst: Path, rate: float) -> None:
+    """用 ffmpeg atempo 变速（不改变音高）。rate∈[0.5,2]。"""
+    exe = _ffmpeg_exe()
+    cmd = [
+        exe,
+        "-y",
+        "-i",
+        str(src),
+        "-filter:a",
+        f"atempo={rate}",
+        "-vn",
+        str(dst),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0 or not dst.is_file():
+        err = (proc.stderr or proc.stdout or "").strip()[-400:]
+        raise RuntimeError(f"本地变速失败：{err or 'unknown'}")
+
+
+def _guess_audio_ext(url: str, raw: bytes) -> str:
+    u = (url or "").lower()
+    if ".wav" in u:
+        return ".wav"
+    if ".mp3" in u:
+        return ".mp3"
+    if raw.startswith(b"ID3") or raw[:2] == b"\xff\xfb":
+        return ".mp3"
+    if raw[:4] == b"RIFF":
+        return ".wav"
+    return ".mp3"
+
+
+async def _cache_local_audio(
+    client: httpx.AsyncClient,
+    remote_url: str,
+    rate: float,
+    *,
+    cache_key: str,
+) -> tuple[str, str]:
+    """下载远端音频并写入内容哈希文件名。返回 (/tts/file/…, rate_mode)。"""
+    _CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    # 并发下先再查一次，避免重复下载
+    for path in _cache_paths_for_key(cache_key, rate):
+        if path.is_file() and path.stat().st_size > 0:
+            return f"/tts/file/{path.name}", "content_cache"
+
+    raw = await _download_bytes(client, remote_url)
+    need_rate = abs(float(rate) - 1.0) >= 0.03
+    if not need_rate:
+        ext = _guess_audio_ext(remote_url, raw)
+        dst = _CACHE_DIR / f"h_{cache_key}{ext}"
+        tmp = _CACHE_DIR / f".tmp_{cache_key}{ext}"
+        tmp.write_bytes(raw)
+        tmp.replace(dst)
+        return f"/tts/file/{dst.name}", "local_cache"
+
+    src = _CACHE_DIR / f".tmp_{cache_key}_src.mp3"
+    dst = _CACHE_DIR / f"h_{cache_key}_r{rate}.mp3"
+    src.write_bytes(raw)
+    try:
+        _atempo_file(src, dst, rate)
+    finally:
+        try:
+            src.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return f"/tts/file/{dst.name}", "local_atempo"
+
+
+async def synthesize(
+    text: str,
+    *,
+    voice: str | None = None,
+    language_type: str | None = None,
+    rate: float | None = None,
+) -> dict:
+    """合成一段文本，返回可播放的 audio_url。命中内容缓存时不打云端。"""
+    settings = get_settings()
+    api_key = settings.dashscope_api_key.strip()
+    if not api_key:
+        raise RuntimeError("未配置 DASHSCOPE_API_KEY")
+
+    pieces = _chunk_text(text)
+    if not pieces:
+        raise ValueError("合成文本为空")
+
+    use_voice = (voice or settings.tts_voice or "Cherry").strip() or "Cherry"
+    use_lang = (language_type or settings.tts_language_type or "Chinese").strip() or "Chinese"
+    use_rate = _clamp_rate(rate, settings.tts_rate)
+    model = settings.tts_model or "qwen3-tts-flash"
+
+    # 先全部查本地：全命中则不建 httpx，避免句间再卡 200～1500ms
+    urls: list[str] = []
+    rate_mode = "content_cache"
+    cache_hits = 0
+    synthesized = 0
+    missing: list[tuple[int, str, str]] = []  # index, piece, key
+    for piece in pieces:
+        key = content_cache_key(
+            piece,
+            voice=use_voice,
+            language_type=use_lang,
+            rate=use_rate,
+            model=model,
+        )
+        hit = lookup_cached_url(
+            piece,
+            voice=use_voice,
+            language_type=use_lang,
+            rate=use_rate,
+            model=model,
+        )
+        if hit:
+            urls.append(hit)
+            cache_hits += 1
+        else:
+            urls.append("")  # placeholder
+            missing.append((len(urls) - 1, piece, key))
+
+    if not missing:
+        return {
+            "ok": True,
+            "model": model,
+            "voice": use_voice,
+            "language_type": use_lang,
+            "rate": use_rate,
+            "rate_mode": "content_cache",
+            "cache_hits": cache_hits,
+            "synthesized": 0,
+            "audio_url": urls[0],
+            "audio_urls": urls,
+            "expires_at": None,
+            "chars": sum(len(x) for x in pieces),
+            "chunks": len(pieces),
+        }
+
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        for idx, piece, key in missing:
+            payload = {
+                "model": model,
+                "input": {
+                    "text": piece,
+                    "voice": use_voice,
+                    "language_type": use_lang,
+                },
+            }
+            res = await client.post(
+                settings.dashscope_tts_url,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+            )
+            data = res.json() if res.content else {}
+            if res.status_code >= 400:
+                msg = (
+                    data.get("message")
+                    or data.get("code")
+                    or data.get("detail")
+                    or res.text
+                    or f"HTTP {res.status_code}"
+                )
+                raise RuntimeError(f"百炼 TTS 失败：{msg}")
+            audio = (data.get("output") or {}).get("audio") or {}
+            url = audio.get("url") or ""
+            if not url:
+                url = (data.get("output") or {}).get("audio_url") or ""
+            if not url:
+                raise RuntimeError(f"百炼 TTS 未返回音频地址：{data}")
+            url, rate_mode = await _cache_local_audio(client, url, use_rate, cache_key=key)
+            urls[idx] = url
+            synthesized += 1
+
+    if cache_hits and not synthesized:
+        rate_mode = "content_cache"
+    elif synthesized and not cache_hits:
+        pass  # keep local_cache / local_atempo from last write
+    elif cache_hits and synthesized:
+        rate_mode = "mixed"
+
+    return {
+        "ok": True,
+        "model": model,
+        "voice": use_voice,
+        "language_type": use_lang,
+        "rate": use_rate,
+        "rate_mode": rate_mode,
+        "cache_hits": cache_hits,
+        "synthesized": synthesized,
+        "audio_url": urls[0],
+        "audio_urls": urls,
+        "expires_at": None,
+        "chars": sum(len(x) for x in pieces),
+        "chunks": len(pieces),
+    }
+
+
+def resolve_cached_file(name: str) -> Path | None:
+    """仅允许缓存目录内的安全文件名。"""
+    if not name or "/" in name or "\\" in name or ".." in name:
+        return None
+    path = (_CACHE_DIR / name).resolve()
+    try:
+        path.relative_to(_CACHE_DIR.resolve())
+    except ValueError:
+        return None
+    if path.is_file():
+        return path
+    return None

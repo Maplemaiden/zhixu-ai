@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>知序 · 百炼女声音色试听</title>
+  <style>
+    :root {
+      --bg: #f4f1ea;
+      --card: #fff;
+      --ink: #1c1917;
+      --muted: #78716c;
+      --line: #e7e5e4;
+      --accent: #0f766e;
+      --accent-soft: #ccfbf1;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background:
+        radial-gradient(1200px 500px at 10% -10%, #d8f3ef 0%, transparent 55%),
+        radial-gradient(900px 400px at 100% 0%, #fde68a55 0%, transparent 50%),
+        var(--bg);
+      color: var(--ink);
+      min-height: 100vh;
+    }
+    main {
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 32px 20px 64px;
+    }
+    h1 {
+      font-size: 1.6rem;
+      margin: 0 0 8px;
+      letter-spacing: 0.02em;
+    }
+    .sub {
+      color: var(--muted);
+      margin: 0 0 20px;
+      line-height: 1.5;
+    }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 16px;
+      margin-bottom: 16px;
+      box-shadow: 0 8px 30px rgba(28, 25, 23, 0.04);
+    }
+    label {
+      display: block;
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    textarea, input[type="text"] {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font: inherit;
+      resize: vertical;
+      background: #fafaf9;
+    }
+    .row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+      align-items: center;
+    }
+    button {
+      border: 0;
+      border-radius: 999px;
+      padding: 10px 16px;
+      font: inherit;
+      cursor: pointer;
+      background: var(--accent);
+      color: #fff;
+    }
+    button.secondary {
+      background: #fff;
+      color: var(--ink);
+      border: 1px solid var(--line);
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .status {
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    .status.err { color: #b91c1c; }
+    .list {
+      display: grid;
+      gap: 10px;
+    }
+    .voice {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px 12px;
+      align-items: center;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 14px 16px;
+    }
+    .voice.active {
+      border-color: var(--accent);
+      background: linear-gradient(180deg, #f0fdfa, #fff);
+    }
+    .name {
+      font-weight: 650;
+    }
+    .meta {
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+    .badge {
+      display: inline-block;
+      margin-left: 8px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+    }
+    .actions button {
+      padding: 8px 12px;
+      font-size: 0.9rem;
+    }
+    .hint {
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-top: 8px;
+    }
+    code {
+      background: #f5f5f4;
+      padding: 1px 6px;
+      border-radius: 6px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>百炼女声音色试听</h1>
+    <p class="sub">同一句话依次合成。需先启动后端 <code>8001</code>（已配置 <code>DASHSCOPE_API_KEY</code>）。</p>
+
+    <div class="panel">
+      <label for="sample">试听文案</label>
+      <textarea id="sample" rows="3">你好，我是知知。今天我们一起学习决策理论与方法。</textarea>
+      <label for="base" style="margin-top:12px">API 地址</label>
+      <input id="base" type="text" value="http://127.0.0.1:8001" />
+      <label for="rate" style="margin-top:12px">语速 <span id="rateVal">1.00</span>（0.5 慢～2.0 快；云端不支持，由本机 ffmpeg 变速）</label>
+      <input id="rate" type="range" min="0.5" max="2" step="0.05" value="1" style="width:100%" />
+      <div class="row">
+        <button id="playAll" type="button">按列表全部听一遍</button>
+        <button id="playCherry" type="button">只听芊悦 Cherry</button>
+        <button id="stopBtn" class="secondary" type="button">停止</button>
+        <span id="status" class="status">就绪</span>
+      </div>
+      <p class="hint">也可打开：开发页 <code>http://127.0.0.1:5173/tts-voices.html</code>（若走 Vite，把 API 改成空或同源代理）。</p>
+    </div>
+
+    <div class="list" id="list"></div>
+  </main>
+
+  <script>
+    /** Qwen3-TTS 女声（普通话为主；方言单独标注） */
+    const FEMALE_VOICES = [
+      { id: "Cherry", label: "芊悦", desc: "阳光亲切" },
+      { id: "Serena", label: "苏瑶", desc: "温柔" },
+      { id: "Chelsie", label: "千雪", desc: "二次元虚拟感" },
+      { id: "Momo", label: "茉兔", desc: "俏皮" },
+      { id: "Vivian", label: "十三", desc: "拽拽可爱" },
+      { id: "Maia", label: "四月", desc: "知性温柔" },
+      { id: "Bella", label: "萌宝", desc: "幼态" },
+      { id: "Jennifer", label: "詹妮弗", desc: "品牌级美语女声感" },
+      { id: "Katerina", label: "卡捷琳娜", desc: "御姐" },
+      { id: "Mia", label: "乖小妹", desc: "温顺" },
+      { id: "Bellona", label: "燕铮莺", desc: "洪亮角色声" },
+      { id: "Bunny", label: "萌小姬", desc: "幼态" },
+      { id: "Elias", label: "墨讲师", desc: "知识讲解（文档标女声）" },
+      { id: "Nini", label: "邻家妹妹", desc: "软糯" },
+      { id: "Seren", label: "小婉", desc: "助眠舒缓" },
+      { id: "Stella", label: "少女阿月", desc: "少女角色" },
+      { id: "Sohee", label: "素熙", desc: "韩式风格" },
+      { id: "Ono Anna", label: "小野杏", desc: "日系少女" },
+      { id: "Sunny", label: "晴儿", desc: "四川话" },
+      { id: "Kiki", label: "阿清", desc: "粤语" },
+      { id: "Jada", label: "阿珍", desc: "上海话" },
+    ];
+
+    const listEl = document.getElementById("list");
+    const statusEl = document.getElementById("status");
+    const sampleEl = document.getElementById("sample");
+    const baseEl = document.getElementById("base");
+    const rateEl = document.getElementById("rate");
+    const rateVal = document.getElementById("rateVal");
+    let audio = null;
+    let stopFlag = false;
+    let activeId = "";
+
+    rateEl.addEventListener("input", () => {
+      rateVal.textContent = Number(rateEl.value).toFixed(2);
+    });
+
+    function setStatus(msg, isErr = false) {
+      statusEl.textContent = msg;
+      statusEl.classList.toggle("err", !!isErr);
+    }
+
+    function apiBase() {
+      const v = (baseEl.value || "").trim().replace(/\/$/, "");
+      return v;
+    }
+
+    function stopPlayback() {
+      stopFlag = true;
+      if (audio) {
+        audio.onended = null;
+        audio.onerror = null;
+        audio.pause();
+        audio = null;
+      }
+      document.querySelectorAll(".voice.active").forEach((el) => el.classList.remove("active"));
+      activeId = "";
+      setStatus("已停止");
+    }
+
+    async function speakOne(voiceId) {
+      const text = (sampleEl.value || "").trim();
+      if (!text) throw new Error("请先填写试听文案");
+      const res = await fetch(`${apiBase()}/tts/speak`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          voice: voiceId,
+          language_type: "Chinese",
+          rate: Number(rateEl.value),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+      }
+      let url = data.audio_url;
+      if (!url) throw new Error("未返回音频地址");
+      // 本地缓存路径需拼到当前 API 根
+      if (url.startsWith("/")) url = `${apiBase()}${url}`;
+      return url;
+    }
+
+    function playUrl(url) {
+      return new Promise((resolve, reject) => {
+        stopFlag = false;
+        if (audio) {
+          audio.pause();
+          audio = null;
+        }
+        const el = new Audio(url);
+        audio = el;
+        el.onended = () => resolve();
+        el.onerror = () => reject(new Error("音频播放失败"));
+        el.play().catch(reject);
+      });
+    }
+
+    async function previewVoice(voiceId, label) {
+      stopFlag = false;
+      document.querySelectorAll(".voice.active").forEach((el) => el.classList.remove("active"));
+      const card = document.querySelector(`[data-voice="${CSS.escape(voiceId)}"]`);
+      if (card) card.classList.add("active");
+      activeId = voiceId;
+      setStatus(`合成中：${label || voiceId}…`);
+      try {
+        const url = await speakOne(voiceId);
+        if (stopFlag) return;
+        setStatus(`播放中：${label || voiceId}`);
+        await playUrl(url);
+        if (!stopFlag) setStatus(`完成：${label || voiceId}`);
+      } catch (e) {
+        setStatus(String(e.message || e), true);
+      } finally {
+        if (card) card.classList.remove("active");
+        if (activeId === voiceId) activeId = "";
+      }
+    }
+
+    async function playAll() {
+      stopFlag = false;
+      document.getElementById("playAll").disabled = true;
+      try {
+        for (const v of FEMALE_VOICES) {
+          if (stopFlag) break;
+          await previewVoice(v.id, v.label);
+          if (stopFlag) break;
+          await new Promise((r) => setTimeout(r, 350));
+        }
+        if (!stopFlag) setStatus("全部听完");
+      } finally {
+        document.getElementById("playAll").disabled = false;
+      }
+    }
+
+    function render() {
+      listEl.innerHTML = FEMALE_VOICES.map((v) => `
+        <div class="voice" data-voice="${v.id}">
+          <div>
+            <div class="name">${v.label}<span class="badge">${v.id}</span></div>
+            <div class="meta">${v.desc}</div>
+          </div>
+          <div class="actions">
+            <button type="button" data-play="${v.id}">试听</button>
+          </div>
+        </div>
+      `).join("");
+
+      listEl.querySelectorAll("[data-play]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = btn.getAttribute("data-play");
+          const item = FEMALE_VOICES.find((x) => x.id === id);
+          previewVoice(id, item?.label);
+        });
+      });
+    }
+
+    document.getElementById("playAll").addEventListener("click", playAll);
+    document.getElementById("playCherry").addEventListener("click", () => previewVoice("Cherry", "芊悦"));
+    document.getElementById("stopBtn").addEventListener("click", stopPlayback);
+
+    // 若在 Vite 开发服打开，默认改走代理
+    if (location.port === "5173") {
+      baseEl.value = "/api";
+    }
+
+    render();
+  </script>
+</body>
+</html>

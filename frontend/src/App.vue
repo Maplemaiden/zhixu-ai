@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { api } from "./api";
 import { useAuth } from "./composables/useAuth";
-import { useSpeech } from "./composables/useSpeech";
+import { prefetchLines, useSpeech, warmClassroomOpenings } from "./composables/useSpeech";
 import {
   addWrong,
   numLearned,
@@ -31,6 +31,13 @@ import {
   readyTopics,
   resolveTopicRef,
 } from "./data/catalog";
+import {
+  clipForLabCase,
+  clipForLessonSection,
+  estimateClipMs,
+  getClip,
+  greetingClipId,
+} from "./data/avatarClips";
 import { deckForChapter, hasLectureDeck } from "./data/lectureSlides";
 import { narrativeFor } from "./data/topicNarratives";
 import { renderRichText } from "./utils/renderRichText";
@@ -104,6 +111,7 @@ const health = ref(null);
 const question = ref("");
 const askInputEl = ref(null);
 const askSpaceRef = ref(null);
+const spiritFloatRef = ref(null);
 let topicLoadSeq = 0;
 let suppressHashSync = false;
 let initializedSessionFor = "";
@@ -313,6 +321,58 @@ const classroomLine = ref("");
 const qaSpeaking = ref(false);
 const qaPaused = ref(false);
 const qaLine = ref("");
+/** 口播/短片说完后定格的最后一句；勿回落到「第N讲学习台」课标题 */
+const frozenSpiritLine = ref("");
+
+/** 数字人短片阶段：播 Q 版 webm + 字幕，结束后再接 TTS 讲解 */
+const clipPlaying = ref(false);
+const clipCaption = ref("");
+const activeClipId = ref("");
+let clipTimer = null;
+let pendingTeachAfterClip = null;
+/** 短片自动播放被拦 / 超时未出声时，讲解 TTS 需补念短片原文 */
+let clipEndedBlocked = false;
+/** 切讲后等课件/讲义加载完再播开场短片+口播 */
+let pendingSpeakAfterLoad = false;
+/** 点击进讲时解锁有声自动播放（loadTopicAssets 异步后 gesture 已断） */
+let unlockAudioEl = null;
+let unlockAudioCtx = null;
+
+function unlockMediaPlayback() {
+  if (typeof window === "undefined") return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) {
+      if (!unlockAudioCtx) unlockAudioCtx = new AC();
+      if (unlockAudioCtx.state === "suspended") unlockAudioCtx.resume().catch(() => {});
+    }
+    if (!unlockAudioEl) {
+      unlockAudioEl = new Audio(
+        "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA="
+      );
+    }
+    unlockAudioEl.volume = 0.01;
+    unlockAudioEl.currentTime = 0;
+    const p = unlockAudioEl.play();
+    if (p?.then) {
+      p.then(() => {
+        try {
+          unlockAudioEl.pause();
+        } catch {
+          /* ignore */
+        }
+      }).catch(() => {});
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+const activeClipVideoSrc = computed(() => {
+  const id = activeClipId.value || greetingClipId();
+  return getClip(id)?.video || `/avatar/${id}.webm`;
+});
+const activeClipPoster = computed(() => "/avatar/zhizhi-q-g01a-poster.png");
 
 const CASE_SECTION = 1;
 function topicHasComputeLab(topicId = activeTopicId.value) {
@@ -365,7 +425,28 @@ function lectureProgress(topicId) {
   if (answered <= 0) return base;
   return Math.min(100, Math.round(base + (answered / total) * (100 - base)));
 }
-const { speaking, paused, currentLine, supported, stop, pause, resume, speakLines, speakText } = useSpeech();
+const {
+  speaking,
+  paused,
+  currentLine,
+  queue: speechQueue,
+  index: speechIndex,
+  supported,
+  stop,
+  pause,
+  resume,
+  speakLines,
+  speakText,
+} = useSpeech();
+
+/**
+ * 浮层「播放/停止」续播任务：
+ * - 暂停后从原位置继续（短片 currentTime / TTS pause·resume）
+ * - 无暂停任务：按当前页默认顺序重播
+ */
+const resumeJob = ref(null);
+/** 短片原位暂停中（clipPlaying 仍为 true，只是画面停住） */
+const clipPaused = ref(false);
 
 /** 记录页讲次行的次要信息：上次学到哪个环节 + 进度 */
 function reviewSubLabel(topicId) {
@@ -540,7 +621,12 @@ function selectChapterFilter(chapterId) {
 /** 课件讲解：全屏课堂页；入口在学习台/目录，不把幻灯片嵌进讲解正文 */
 function openClassroom(chapterId, from = "catalog") {
   if (!hasLectureDeck(chapterId)) return;
-  stop();
+  const already = view.value === "classroom" && classroomChapterId.value === chapterId;
+  if (already) return;
+  hardStopAllSpeech();
+  // 必须在点击手势里解锁音频，否则挂载后再 Audio.play 会被浏览器拦住
+  unlockMediaPlayback();
+  warmClassroomOpenings(chapterId);
   classroomChapterId.value = chapterId;
   classroomReturn.value = from === "lesson" ? "lesson" : "catalog";
   askOpen.value = false;
@@ -783,7 +869,7 @@ function openNoteTarget(note) {
   if (!targetId) return;
   pendingScrollNote.value = note;
   const sameTopic = activeTopicId.value === targetId;
-  openTopic(targetId, { section: 0, skipScrollTop: true });
+  openTopic(targetId, { section: 0, skipScrollTop: true, speak: false });
   if (sameTopic) {
     scrollToPendingNote();
   }
@@ -810,7 +896,7 @@ function clearTransientSessionState() {
 }
 
 async function handleLogout() {
-  stop();
+  hardStopAllSpeech();
   if (typeof window !== "undefined") {
     window.history.replaceState(null, "", window.location.pathname + window.location.search);
   }
@@ -857,49 +943,289 @@ const spiritFloatVisible = computed(() => {
 });
 
 const spiritExternalSpeaking = computed(() => {
-  if (view.value === "classroom") return classroomSpeaking.value;
-  if (view.value === "qa") return qaSpeaking.value;
-  return speaking.value;
+  if (clipPlaying.value) return !clipPaused.value;
+  if (view.value === "classroom") return classroomSpeaking.value && !classroomPaused.value;
+  if (view.value === "qa") return qaSpeaking.value && !qaPaused.value;
+  return speaking.value && !paused.value;
 });
 const spiritExternalPaused = computed(() => {
+  if (clipPlaying.value) return clipPaused.value;
   if (view.value === "classroom") return classroomPaused.value;
   if (view.value === "qa") return qaPaused.value;
   return paused.value;
 });
-const spiritExternalLine = computed(() => {
-  if (view.value === "classroom") return classroomLine.value;
-  if (view.value === "qa") return qaLine.value;
-  return currentLine.value;
-});
+function activeSpiritLine() {
+  if (clipPlaying.value && clipCaption.value) return clipCaption.value;
+  if (view.value === "classroom") return classroomLine.value || "";
+  if (view.value === "qa") return qaLine.value || "";
+  return currentLine.value || "";
+}
+
+const spiritExternalLine = computed(() => activeSpiritLine() || frozenSpiritLine.value);
+
+watch(
+  () => [
+    clipPlaying.value,
+    clipCaption.value,
+    view.value,
+    classroomLine.value,
+    qaLine.value,
+    currentLine.value,
+  ],
+  () => {
+    const line = activeSpiritLine();
+    if (line) frozenSpiritLine.value = line;
+  }
+);
 
 function onClassroomSpeech({ speaking: sp, paused: pa, line } = {}) {
   classroomSpeaking.value = !!sp;
   classroomPaused.value = !!pa;
-  classroomLine.value = line || "";
+  // 说完定格：空串不覆盖上一句
+  if (line) classroomLine.value = line;
+  else if (sp) classroomLine.value = "";
 }
 
 function onQaSpeech({ speaking: sp, paused: pa, line } = {}) {
   qaSpeaking.value = !!sp;
   qaPaused.value = !!pa;
-  qaLine.value = line || "";
+  if (line) qaLine.value = line;
+  else if (sp) qaLine.value = "";
 }
 
-function stopSpiritExternal() {
-  if (view.value === "classroom") {
-    pptRef.value?.stopAll?.();
-    classroomSpeaking.value = false;
-    classroomPaused.value = false;
-    classroomLine.value = "";
+function clearClipPhase({ runTeach = false } = {}) {
+  if (clipTimer) {
+    clearTimeout(clipTimer);
+    clipTimer = null;
+  }
+  const teach = pendingTeachAfterClip;
+  pendingTeachAfterClip = null;
+  clipPlaying.value = false;
+  clipPaused.value = false;
+  if (!runTeach) {
+    // 保留 activeClipId：停止后不要闪回问候片（画面会忽大忽小），也方便「播短片」重播当前条
     return;
   }
-  if (view.value === "qa") {
+  if (teach) teach();
+}
+
+function replaySpiritClip() {
+  toggleSpiritPlayback();
+}
+
+watch(speechIndex, (i) => {
+  if (!resumeJob.value || resumeJob.value.interrupted) return;
+  if (resumeJob.value.phase !== "tts") return;
+  if (i >= 0) resumeJob.value.lineIndex = i;
+});
+
+function onAvatarClipEnded(payload) {
+  // 短片结束（真实 video ended / 自动播放被拦 / 超时）→ 再讲正式讲解
+  if (!clipPlaying.value) return;
+  if (payload?.blocked) clipEndedBlocked = true;
+  clearClipPhase({ runTeach: true });
+}
+
+/**
+ * 切页强制停播：短片 + 学习台 TTS + 答疑 + 课件 + 浮层本地口播。
+ * 必须在改 view 之前调用，否则 KeepAlive 下 askSpaceRef 可能已空。
+ */
+function hardStopAllSpeech() {
+  pendingSpeakAfterLoad = false;
+  resumeJob.value = null;
+  clipPaused.value = false;
+  clearClipPhase({ runTeach: false });
+  stop();
+  askSpaceRef.value?.stopSpeech?.();
+  pptRef.value?.stopAll?.();
+  spiritFloatRef.value?.stopLocalSpeech?.();
+  qaSpeaking.value = false;
+  qaPaused.value = false;
+  classroomSpeaking.value = false;
+  classroomPaused.value = false;
+}
+
+function markResumeJob(partial) {
+  resumeJob.value = {
+    type: "section",
+    clipId: "",
+    lines: [],
+    phase: "tts",
+    lineIndex: 0,
+    interrupted: false,
+    ...(resumeJob.value || {}),
+    ...partial,
+  };
+}
+
+function clearResumeJobIfDone() {
+  if (resumeJob.value && !resumeJob.value.interrupted) resumeJob.value = null;
+}
+
+function bindTeachDone(lines, startAt = 0) {
+  speakLines(lines, {
+    startAt,
+    onDone: () => clearResumeJobIfDone(),
+  });
+}
+
+/** 浮层合并按钮：讲话中→原位暂停；再点播放从暂停位置继续 */
+function softStopSpiritPlayback() {
+  const job = resumeJob.value || {
+    type: view.value === "qa" ? "qa" : view.value === "classroom" ? "classroom" : "section",
+    clipId: activeClipId.value || "",
+    lines: [],
+    phase: "tts",
+    lineIndex: 0,
+    interrupted: false,
+  };
+
+  // 短片：保持 clipPlaying，只暂停 video 当前帧
+  if (clipPlaying.value && !clipPaused.value) {
+    job.phase = "clip";
+    job.clipId = activeClipId.value || job.clipId;
+    job.interrupted = true;
+    resumeJob.value = job;
+    clipPaused.value = true;
+    if (clipTimer) {
+      clearTimeout(clipTimer);
+      clipTimer = null;
+    }
+    spiritFloatRef.value?.pauseClipInPlace?.();
+    return;
+  }
+
+  // TTS：原生 pause，音频进度留在当前位置
+  if (speaking.value && !paused.value) {
+    job.phase = "tts";
+    job.lineIndex = speechIndex.value >= 0 ? speechIndex.value : job.lineIndex || 0;
+    if (speechQueue.value.length) job.lines = speechQueue.value.slice();
+    job.interrupted = true;
+    resumeJob.value = job;
+    pause();
+    spiritFloatRef.value?.stopLocalSpeech?.();
+    return;
+  }
+
+  if (qaSpeaking.value && !qaPaused.value) {
+    job.phase = "qa";
+    job.interrupted = true;
+    resumeJob.value = job;
     askSpaceRef.value?.stopSpeech?.();
     qaSpeaking.value = false;
     qaPaused.value = false;
-    qaLine.value = "";
     return;
   }
-  stop();
+
+  if (classroomSpeaking.value && !classroomPaused.value) {
+    job.phase = "classroom";
+    job.interrupted = true;
+    resumeJob.value = job;
+    pptRef.value?.stopAll?.();
+    classroomSpeaking.value = false;
+    classroomPaused.value = false;
+  }
+}
+
+function resumeSpiritPlayback() {
+  unlockMediaPlayback();
+
+  // 短片从暂停帧继续
+  if (clipPlaying.value && clipPaused.value) {
+    clipPaused.value = false;
+    if (resumeJob.value) resumeJob.value.interrupted = false;
+    spiritFloatRef.value?.resumeClipInPlace?.();
+    const left = Math.max(800, Number(spiritFloatRef.value?.getClipRemainingMs?.()) || 6000);
+    if (clipTimer) clearTimeout(clipTimer);
+    clipTimer = setTimeout(() => onAvatarClipEnded({ blocked: false }), left + 400);
+    return true;
+  }
+
+  // TTS 从暂停进度继续
+  if (paused.value) {
+    if (resumeJob.value) resumeJob.value.interrupted = false;
+    resume();
+    return true;
+  }
+
+  // 兼容：没有原生暂停态时，按任务重开（短片从头 / 句从当前句）
+  const job = resumeJob.value;
+  if (!job?.interrupted) return false;
+  job.interrupted = false;
+
+  if (job.phase === "clip" && job.clipId) {
+    const clip = getClip(job.clipId);
+    if (!clip) {
+      resumeJob.value = null;
+      return false;
+    }
+    playAvatarClip(clip, {
+      then: () => {
+        if (resumeJob.value?.interrupted) return;
+        const lines = job.lines?.length ? job.lines : sectionSpeech({ afterClip: clip });
+        markResumeJob({
+          type: job.type,
+          clipId: clip.id,
+          lines,
+          phase: "tts",
+          lineIndex: 0,
+          interrupted: false,
+        });
+        if (lines.length) bindTeachDone(lines, 0);
+        else clearResumeJobIfDone();
+      },
+    });
+    return true;
+  }
+
+  if (job.lines?.length) {
+    markResumeJob({ ...job, phase: "tts", interrupted: false });
+    bindTeachDone(job.lines, job.lineIndex || 0);
+    return true;
+  }
+
+  resumeJob.value = null;
+  return false;
+}
+
+function playDefaultForView() {
+  unlockMediaPlayback();
+  if (view.value === "lesson") {
+    playSection();
+    return;
+  }
+  if (view.value === "qa") {
+    playAvatarClip("G03");
+    return;
+  }
+  if (view.value === "classroom") {
+    pptRef.value?.toggleNarration?.();
+    return;
+  }
+  const id = activeClipId.value || greetingClipId();
+  const clip = getClip(id);
+  if (clip) playAvatarClip(clip);
+}
+
+function toggleSpiritPlayback() {
+  const live =
+    (clipPlaying.value && !clipPaused.value) ||
+    (speaking.value && !paused.value) ||
+    (qaSpeaking.value && !qaPaused.value) ||
+    (classroomSpeaking.value && !classroomPaused.value) ||
+    !!spiritFloatRef.value?.isLocalSpeaking?.();
+  if (live) {
+    softStopSpiritPlayback();
+    return;
+  }
+  if (clipPaused.value || paused.value || resumeJob.value?.interrupted) {
+    if (resumeSpiritPlayback()) return;
+  }
+  playDefaultForView();
+}
+
+function stopSpiritExternal() {
+  softStopSpiritPlayback();
 }
 
 function syncHashFromState() {
@@ -912,12 +1238,9 @@ function syncHashFromState() {
   } else if (view.value === "review") {
     targetHash = `#review/${reviewTab.value}`;
   }
+  // 一律 replace：避免口播时触控板侧滑/浏览器后退打到旧 hash，再被 applyStateFromHash 拉去滚顶停播
   if (window.location.hash !== targetHash) {
-    if (!window.location.hash) {
-      window.history.replaceState(null, "", targetHash);
-    } else {
-      window.history.pushState(null, "", targetHash);
-    }
+    window.history.replaceState(null, "", targetHash);
   }
 }
 
@@ -932,7 +1255,7 @@ function applyStateFromHash() {
     if (head === "lesson") {
       const tid = resolveReadyTopicId(parts[1] || store.lastTopicId);
       const sec = parts[2] != null ? clampSection(parts[2], tid) : 0;
-      openTopic(tid, { section: sec });
+      openTopic(tid, { section: sec, speak: false, skipScrollTop: true });
     } else if (head === "classroom" && parts[1] && hasLectureDeck(parts[1])) {
       openClassroom(parts[1]);
     } else if (head === "review") {
@@ -999,7 +1322,7 @@ onUnmounted(() => {
   window.removeEventListener("hashchange", applyStateFromHash);
   window.removeEventListener("popstate", applyStateFromHash);
   teardownHeroObserver();
-  stop();
+  hardStopAllSpeech();
 });
 
 watch(activeTopicId, async () => {
@@ -1028,6 +1351,9 @@ watch(activeTopicId, async () => {
   topicNotes.value = [];
   question.value = pendingPresetQuestion || "";
   pendingPresetQuestion = "";
+  const wantSpeak = pendingSpeakAfterLoad;
+  pendingSpeakAfterLoad = false;
+  clearClipPhase({ runTeach: false });
   stop();
 
   section.value = desired;
@@ -1044,6 +1370,8 @@ watch(activeTopicId, async () => {
     persistLesson(activeTopicId.value, desired);
   }
   if (pendingScrollNote.value) scrollToPendingNote();
+  // 目录/首页进讲：资源就绪后再播 LnA + 讲解口播
+  if (wantSpeak && view.value === "lesson") playSection();
 });
 
 watch([section, caseIndex, reviewTab], () => {
@@ -1121,11 +1449,11 @@ async function loadTopicAssets() {
 }
 
 function go(v) {
+  if (view.value !== v) hardStopAllSpeech();
   view.value = v;
   if (v !== "lesson") askOpen.value = false;
   if (v === "review") refreshAllNotes();
   scrollLessonTop();
-  stop();
 }
 
 const homeAsk = ref("");
@@ -1137,10 +1465,11 @@ const homeAskPresets = [
 ];
 
 function openQaSpace(seed = "") {
+  hardStopAllSpeech();
   askOpen.value = false;
-  stop();
   qaSeed.value = typeof seed === "string" ? seed.trim() : "";
   view.value = "qa";
+  playAvatarClip("G03");
 }
 
 function submitHomeAsk() {
@@ -1167,28 +1496,57 @@ function onLessonAskKeydown(e) {
 function openTopic(id, opts = {}) {
   const hit = resolveTopicRef(id);
   const topicId = hit?.topic?.id || resolveReadyTopicId(id);
-  const same = activeTopicId.value === topicId;
-  store.lastTopicId = topicId;
-  if (opts.ask) pendingSection.value = quizSectionFor(topicId);
-  else if (opts.section != null) pendingSection.value = clampSection(opts.section, topicId);
+  let desiredSection = 0;
+  if (opts.ask) desiredSection = quizSectionFor(topicId);
+  else if (opts.section != null) desiredSection = clampSection(opts.section, topicId);
   else if (opts.resume) {
     const prev = store.progress[topicId];
-    pendingSection.value = clampSection(prev?.section ?? 0, topicId);
-  } else pendingSection.value = 0;
+    desiredSection = clampSection(prev?.section ?? 0, topicId);
+  }
+  const same = activeTopicId.value === topicId;
+  const alreadyThere =
+    view.value === "lesson" &&
+    same &&
+    section.value === desiredSection &&
+    !opts.ask &&
+    !opts.question;
+  // hash 回放 / 浮层「学习台」重复点进：不要 hardStop + 滚顶，否则口播中会突然跳回页首
+  if (alreadyThere && opts.speak === false) {
+    store.lastTopicId = topicId;
+    return;
+  }
+  if (alreadyThere && opts.speak !== true) {
+    store.lastTopicId = topicId;
+    return;
+  }
+
+  // 必须在点击同步路径里解锁，否则等讲义加载完再播短片会被浏览器静音拦截
+  unlockMediaPlayback();
+  // 先停答疑/课件/旧讲口播，再进学习台，避免两路叠音
+  hardStopAllSpeech();
+  store.lastTopicId = topicId;
+  pendingSection.value = desiredSection;
   askOpen.value = !!opts.ask;
+  // 默认进讲就播开场短片；hash 恢复 / 笔记跳转 / 追问进做题 传 speak:false
+  const wantSpeak = opts.speak !== false && !opts.ask;
   if (opts.question) {
     if (same) question.value = opts.question;
     else pendingPresetQuestion = opts.question;
   }
-  activeTopicId.value = topicId;
-  view.value = "lesson";
   if (same) {
+    pendingSpeakAfterLoad = false;
+    activeTopicId.value = topicId;
+    view.value = "lesson";
     section.value = clampSection(pendingSection.value, topicId);
     pendingSection.value = null;
     if (section.value === quizSectionIndex.value) askOpen.value = true;
     persistLesson(topicId);
     if (!opts.skipScrollTop) scrollLessonTop();
+    if (wantSpeak) playSection();
   } else {
+    pendingSpeakAfterLoad = wantSpeak;
+    activeTopicId.value = topicId;
+    view.value = "lesson";
     persistLesson(
       topicId,
       askOpen.value ? quizSectionFor(topicId) : clampSection(opts.section ?? 0, topicId)
@@ -1239,11 +1597,13 @@ function gotoSection(i, { speak = true } = {}) {
   if (speak) playSection();
 }
 
-function sectionSpeech() {
+function sectionSpeech({ afterClip = null } = {}) {
   const t = current.value?.topic;
   if (!t) return [];
+  const skipOpen = !!afterClip; // 开场短片已说过，正式讲解从正文起
   if (section.value === 0) {
-    const lines = [stepCard.value?.speak_intro || `欢迎学习${t.title}。`];
+    const lines = [];
+    if (!skipOpen) lines.push(stepCard.value?.speak_intro || `欢迎学习${t.title}。`);
     const story = overviewStory.value;
     if (story?.length) lines.push(...story);
     else lines.push(t.desc);
@@ -1274,7 +1634,9 @@ function sectionSpeech() {
   }
   if (section.value === CASE_SECTION) {
     const c = activeStory.value;
-    const lines = [`现在进入案例，对照教材规则巩固「${t.title}」。`];
+    const lines = [];
+    if (!skipOpen) lines.push(`现在进入案例，对照教材规则巩固「${t.title}」。`);
+    else lines.push(`对照教材规则，巩固「${t.title}」。`);
     if (c) {
       lines.push(c.title, c.intro);
       lines.push("本段只做案例说明，不改参数。");
@@ -1286,7 +1648,12 @@ function sectionSpeech() {
   }
   if (section.value === labSectionIndex.value) {
     const c = activeLab.value;
-    const lines = [`现在进入决策现场。先看清眼前的情景，再选一个方案。正在学「${t.title}」。`];
+    const lines = [];
+    if (!skipOpen) {
+      lines.push(`现在进入决策现场。先看清眼前的情景，再选一个方案。正在学「${t.title}」。`);
+    } else {
+      lines.push("先看清眼前的情景，再选一个方案。");
+    }
     if (c) {
       lines.push(c.title, c.intro);
       if (c.play?.story) {
@@ -1306,14 +1673,134 @@ function sectionSpeech() {
     }
     return lines;
   }
-  return [
-    `现在进入做题答疑：做一道练习，检验你是否掌握${t.title}。`,
-    "不会的题目可以直接追问；答错会进入错题记录。",
-  ];
+  const quizLines = [];
+  if (!skipOpen) {
+    quizLines.push(`现在进入做题答疑：做一道练习，检验你是否掌握${t.title}。`);
+  } else {
+    quizLines.push(`做一道练习，检验你是否掌握${t.title}。`);
+  }
+  quizLines.push("不会的题目可以直接追问；答错会进入错题记录。");
+  return quizLines;
+}
+
+function resolveSectionClip() {
+  return clipForLessonSection({
+    section: section.value,
+    topicId: activeTopicId.value,
+    caseId: section.value === labSectionIndex.value ? activeLab.value?.id || "" : "",
+    caseSection: CASE_SECTION,
+    labSection: labSectionIndex.value,
+    quizSection: quizSectionIndex.value,
+  });
+}
+
+/** 播放一条短片；ended / 超时后执行 then */
+function playAvatarClip(clipOrId, { then = null } = {}) {
+  const clip = typeof clipOrId === "string" ? getClip(clipOrId) : clipOrId;
+  if (!clip?.id) {
+    then?.();
+    return;
+  }
+  // 不要先清空 activeClipId，否则 src 会闪回问候片再切到目标成片，容易拆掉 video
+  if (clipTimer) {
+    clearTimeout(clipTimer);
+    clipTimer = null;
+  }
+  pendingTeachAfterClip = null;
+  stop();
+  clipEndedBlocked = false;
+  clipPaused.value = false;
+  const needRetrigger = clipPlaying.value && activeClipId.value === clip.id;
+  activeClipId.value = clip.id;
+  clipCaption.value = clip.text || "";
+  pendingTeachAfterClip = () => {
+    then?.();
+  };
+  if (needRetrigger) {
+    // 同短片重播：同一 tick 内 true→false→true 会被合并，需 nextTick 才能再次触发 play
+    clipPlaying.value = false;
+    nextTick(() => {
+      if (activeClipId.value !== clip.id) return;
+      clipPlaying.value = true;
+    });
+  } else {
+    clipPlaying.value = true;
+  }
+  // 以 video @ended 为主；超时当「未出声」兜底，避免干等且补念短片原文
+  clipTimer = setTimeout(
+    () => onAvatarClipEnded({ blocked: true }),
+    Math.round(estimateClipMs(clip.text) * 1.85) + 2500
+  );
+}
+
+/** 按序播多条短片，全部结束后 then */
+function playClipChain(ids, then = null) {
+  const queue = (ids || []).map((id) => getClip(id)).filter(Boolean);
+  const step = () => {
+    if (!queue.length) {
+      then?.();
+      return;
+    }
+    const next = queue.shift();
+    playAvatarClip(next, { then: step });
+  };
+  step();
+}
+
+function startClipThenTeach(clip) {
+  const lines = sectionSpeech({ afterClip: clip });
+  // 短片播放期间预热全部讲解句（desk_map 直出 URL，不再逐句等 POST）
+  prefetchLines(lines);
+  markResumeJob({
+    type: "section",
+    clipId: clip.id,
+    lines,
+    phase: "clip",
+    lineIndex: 0,
+    interrupted: false,
+  });
+  playAvatarClip(clip, {
+    then: () => {
+      if (resumeJob.value?.interrupted) return;
+      // 短片没出声（自动播放被拦 / 节点被拆 / 超时）：用 TTS 补念开场句
+      const teachLines =
+        clipEndedBlocked && clip?.text ? [clip.text, ...lines] : lines;
+      clipEndedBlocked = false;
+      prefetchLines(teachLines);
+      markResumeJob({
+        type: "section",
+        clipId: clip.id,
+        lines: teachLines,
+        phase: "tts",
+        lineIndex: 0,
+        interrupted: false,
+      });
+      if (teachLines.length) bindTeachDone(teachLines, 0);
+      else clearResumeJobIfDone();
+    },
+  });
 }
 
 function playSection() {
-  speakLines(sectionSpeech());
+  unlockMediaPlayback();
+  const clip = resolveSectionClip();
+  if (clip?.text) {
+    startClipThenTeach(clip);
+    return;
+  }
+  clearClipPhase({ runTeach: false });
+  const lines = sectionSpeech();
+  prefetchLines(lines);
+  markResumeJob({
+    type: "section",
+    clipId: "",
+    lines,
+    phase: "tts",
+    lineIndex: 0,
+    interrupted: false,
+  });
+  if (lines.length) bindTeachDone(lines, 0);
+  else clearResumeJobIfDone();
 }
 function onPause() {
   pause();
@@ -1354,15 +1841,32 @@ function selectLabCase(idx) {
   computeResult.value = null;
   caseBrief.value = null;
   computeError.value = "";
+  const clip = clipForLabCase(labCases.value[target]?.id);
+  if (clip && section.value === labSectionIndex.value) playAvatarClip(clip);
 }
 function goLabFromCase(caseId) {
   const i = labCases.value.findIndex((c) => c.id === caseId);
   if (i >= 0) labIndex.value = i;
   gotoSection(labSectionIndex.value, { speak: false });
+  const clip = clipForLabCase(caseId);
+  if (clip) playAvatarClip(clip);
 }
 
-function onLabSpeak(lines) {
-  const list = Array.isArray(lines) ? lines.filter(Boolean) : [];
+function onLabSpeak(payload) {
+  // 新格式：{ clips: ['G05','G06'], lines: [...] }
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    const clips = Array.isArray(payload.clips) ? payload.clips : [];
+    const lines = Array.isArray(payload.lines) ? payload.lines.filter(Boolean) : [];
+    if (clips.length) {
+      playClipChain(clips, () => {
+        if (lines.length) speakLines(lines);
+      });
+      return;
+    }
+    if (lines.length) speakLines(lines);
+    return;
+  }
+  const list = Array.isArray(payload) ? payload.filter(Boolean) : [];
   if (list.length) speakLines(list);
 }
 
@@ -1453,17 +1957,20 @@ async function submitQuiz() {
       reason: fb.reason || item.reason || "",
     });
   }
-  if (fb.correct) {
-    speakLines([
-      ...(fb.speak || []),
-      nextReady.value ? `这题过了。可以继续学习${nextReady.value.title}，或再练一题。` : "这题过了。可以再练一题巩固。",
-    ]);
-  } else {
-    speakLines([
-      ...(fb.speak || []),
-      "建议不要离开这个知识点。按教材步骤卡把这道题再听一遍。",
-    ]);
-  }
+  const followLines = fb.correct
+    ? [
+        ...(fb.speak || []),
+        nextReady.value
+          ? `这题过了。可以继续学习${nextReady.value.title}，或再练一题。`
+          : "这题过了。可以再练一题巩固。",
+      ]
+    : [
+        ...(fb.speak || []),
+        "建议不要离开这个知识点。按教材步骤卡把这道题再听一遍。",
+      ];
+  playAvatarClip(fb.correct ? "G10" : "G11", {
+    then: () => speakLines(followLines),
+  });
 }
 
 function resetQuiz() {
@@ -1520,6 +2027,7 @@ function openWrongReteach(w) {
   openTopic(hit.topic.id, {
     section: 0,
     ask: false,
+    speak: false,
     question: q ? `请按教材步骤重讲这道错题：${q}${reason ? `。错因提示：${reason}` : ""}` : undefined,
   });
   // openTopic 异步切课后再口播；短延迟等步骤卡加载
@@ -1715,7 +2223,7 @@ function runCoach(run) {
     </header>
 
     <main class="main">
-      <div class="topbar desktop-only" :class="{ slim: view === 'home' || view === 'qa' }">
+      <div v-if="view !== 'home'" class="topbar desktop-only" :class="{ slim: view === 'qa' }">
         <div class="breadcrumb">{{ crumb }}</div>
       </div>
       <div class="m-status-bar mobile-only">
@@ -1772,7 +2280,7 @@ function runCoach(run) {
                   compact
                   :speaking="speaking"
                   :paused="paused"
-                  :line="currentLine || `你好，我是知知。`"
+                  :line="currentLine || getClip(greetingClipId())?.text || '你好，我是知知。'"
                   :supported="supported"
                   section-label="首页"
                   @play="speakText(`欢迎回来。今天我们学${homeContinue.title}。`)"
@@ -2331,6 +2839,7 @@ function runCoach(run) {
   />
   <SpiritFloat
     v-else
+    ref="spiritFloatRef"
     :visible="spiritFloatVisible"
     :context-id="view === 'classroom' && activeDeck ? activeDeck.topicId : store.lastTopicId || activeTopicId || 'lecture_ch2'"
     :backend-ok="backendOk"
@@ -2340,9 +2849,14 @@ function runCoach(run) {
     :default-expanded="view === 'classroom'"
     :scene="view"
     :bottom-pad="72"
+    :video-src="activeClipVideoSrc"
+    :video-poster="activeClipPoster"
+    :clip-playing="clipPlaying"
     @open-qa="openQaSpace"
     @open-topic="(id) => openTopic(id)"
     @stop-external="stopSpiritExternal"
+    @clip-ended="onAvatarClipEnded"
+    @toggle-play="toggleSpiritPlayback"
   />
   </template>
 </template>
@@ -2780,8 +3294,9 @@ function runCoach(run) {
   margin: auto;
 }
 .content.home-mode {
-  height: calc(100dvh - 52px);
-  max-height: calc(100dvh - 52px);
+  /* 首页去掉顶栏白带，高度吃满主栏 */
+  height: 100dvh;
+  max-height: 100dvh;
   padding: 16px 42px 20px;
   box-sizing: border-box;
   overflow: hidden;
@@ -2815,7 +3330,6 @@ function runCoach(run) {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  /* 矮窗口下允许滚动，否则问答区 chips 会被裁到视口外且滚轮无效 */
   overflow-y: auto;
   overflow-x: hidden;
 }
@@ -3076,7 +3590,8 @@ function runCoach(run) {
   padding: 12px 14px;
 }
 .hero.hero-compact .hero-art :deep(.avatar-scene) {
-  height: 120px;
+  /* 给 Q 版半身留出脸部空间 */
+  height: 260px;
 }
 .hero.hero-compact .hero-art :deep(.avatar-panel) {
   padding: 10px;
@@ -4408,7 +4923,7 @@ function runCoach(run) {
   }
   .hero-art :deep(.avatar-scene),
   .hero.hero-compact .hero-art :deep(.avatar-scene) {
-    height: 110px;
+    height: 220px;
   }
   .hero-buttons,
   .hero.hero-compact .hero-buttons {

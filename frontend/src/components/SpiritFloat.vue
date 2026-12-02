@@ -4,37 +4,56 @@ import { api } from "../api";
 import { useSpeech } from "../composables/useSpeech";
 import { findTopic, resolveTopicRef } from "../data/catalog";
 import { renderRichText } from "../utils/renderRichText";
+import SpiritAvatarClip from "./SpiritAvatarClip.vue";
 
 const props = defineProps({
   visible: { type: Boolean, default: true },
   contextId: { type: String, default: "lecture_ch2" },
   backendOk: { type: Boolean, default: true },
-  /** 外部口播（学习台等） */
   externalSpeaking: { type: Boolean, default: false },
   externalPaused: { type: Boolean, default: false },
   externalLine: { type: String, default: "" },
   bottomPad: { type: Number, default: 24 },
-  /** 进入时默认展开（课件页用） */
   defaultExpanded: { type: Boolean, default: false },
-  /** 页面场景变化时重新避让（课件缩略图 / 答疑目录） */
   scene: { type: String, default: "" },
+  /** Q 版竖版成片 */
+  videoSrc: { type: String, default: "/avatar/zhizhi-q-g01a.webm" },
+  videoPoster: { type: String, default: "/avatar/zhizhi-q-g01a-poster.png" },
+  clipPlaying: { type: Boolean, default: false },
+  clipMuted: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(["open-qa", "open-topic", "stop-external"]);
+const emit = defineEmits(["open-qa", "open-topic", "stop-external", "clip-ended", "toggle-play"]);
 
-const POS_KEY = "zhixu_spirit_dock_v2";
+const POS_KEY = "zhixu_spirit_dock_v4";
 const { speaking, paused, currentLine, stop, speakText } = useSpeech();
 
+/** 收起：9:16 竖窗（含花边） */
+const DOCK_W = 108;
+const DOCK_H = 192;
+/** 最小化：头像小球 */
+const BALL_W = 56;
+const BALL_H = 56;
+/** 展开：左视频 + 右侧栏，整体更扁 */
+const PANEL_W = 360;
+const PANEL_H = 280;
+
 const expanded = ref(false);
+/** 最小化：只留头像球，停视频/口播 */
+const minimized = ref(false);
 const input = ref("");
 const loading = ref(false);
 const error = ref("");
 const lastReply = ref("");
 const rootEl = ref(null);
+const clipRef = ref(null);
 
-/** 屏幕坐标：当前浮层左上角 */
+function idleSize() {
+  if (minimized.value) return { w: BALL_W, h: BALL_H };
+  return { w: DOCK_W, h: DOCK_H };
+}
+
 const pos = ref({ x: 0, y: 0 });
-/** 收起态用户拖到的位置；展开/收起后都要回到这里 */
 const dockPos = ref({ x: 0, y: 0 });
 const dragging = ref(false);
 const dragMoved = ref(false);
@@ -45,28 +64,35 @@ const contextMeta = computed(() => resolveTopicRef(props.contextId) || findTopic
 const methodId = computed(
   () => contextMeta.value?.topic?.methodId || contextMeta.value?.topic?.id || "expected_value"
 );
-const contextTitle = computed(() => contextMeta.value?.topic?.title || "课程答疑");
 
 const isSpeaking = computed(() => props.externalSpeaking || speaking.value);
 const isPaused = computed(() => (props.externalSpeaking ? props.externalPaused : paused.value));
 const line = computed(() => {
   if (loading.value) return "知知思考中…";
-  if (props.externalSpeaking && props.externalLine) return props.externalLine;
-  if (currentLine.value) return currentLine.value;
-  if (lastReply.value) return lastReply.value.slice(0, 80);
-  return expanded.value ? contextTitle.value : "知知";
+  // 外部口播（含说完后的定格句）优先；勿回落到「第N讲学习台」课标题
+  let raw = "";
+  if (props.externalLine) raw = props.externalLine;
+  else if (currentLine.value) raw = currentLine.value;
+  else if (lastReply.value) raw = lastReply.value;
+  else return "知知";
+  // 浮层字幕区固定高度，过长只截断展示，避免把整块面板撑大
+  const plain = String(raw).replace(/\s+/g, " ").trim();
+  return plain.length > 72 ? `${plain.slice(0, 72)}…` : plain;
 });
 
-/** 侧栏图标条宽 76px；浮层最小 x 留 8px 间隙，避免拖过去把导航盖死 */
+const statusLabel = computed(() => {
+  if (props.clipPlaying) return "短片播放中";
+  if (isSpeaking.value) return isPaused.value ? "已暂停" : "讲话中";
+  return "在线";
+});
+
 const SIDEBAR_RAIL = 84;
-/** 侧栏只在桌面端存在（≤720 隐藏），那时才需要让开图标条 */
 function minX() {
   return window.innerWidth > 720 ? SIDEBAR_RAIL : 8;
 }
 function clampToSize(x, y, w, h) {
   const gap = 8;
   const lo = minX();
-  // 关键：右边界必须先满足可用空间，否则窄屏下 Math.max 会把面板推出视口
   const maxX = Math.max(lo, window.innerWidth - w - gap);
   const maxY = Math.max(8, window.innerHeight - h - props.bottomPad);
   return {
@@ -76,17 +102,16 @@ function clampToSize(x, y, w, h) {
 }
 
 function clampPos(x, y) {
-  const w = rootEl.value?.offsetWidth || (expanded.value ? 320 : 74);
-  const h = rootEl.value?.offsetHeight || (expanded.value ? 360 : 88);
+  const idle = idleSize();
+  const w = rootEl.value?.offsetWidth || (expanded.value ? PANEL_W : idle.w);
+  const h = rootEl.value?.offsetHeight || (expanded.value ? PANEL_H : idle.h);
   return clampToSize(x, y, w, h);
 }
 
-/** 收起态避开课件缩略图、答疑右侧目录、手机底栏，避免小知知被挡住 */
-function nudgeAwayFromChrome(x, y, w = 74, h = 88) {
+function nudgeAwayFromChrome(x, y, w = DOCK_W, h = DOCK_H) {
   let nx = x;
   let ny = y;
-  const sels = [".thumb-rail", ".ask-aside", ".m-bottom-nav"];
-  for (const sel of sels) {
+  for (const sel of [".thumb-rail", ".ask-aside", ".m-bottom-nav"]) {
     const el = document.querySelector(sel);
     if (!el) continue;
     const pr = el.getBoundingClientRect();
@@ -94,11 +119,8 @@ function nudgeAwayFromChrome(x, y, w = 74, h = 88) {
     const overlapsX = nx + w > pr.left - 8 && nx < pr.right + 8;
     const overlapsY = ny + h > pr.top - 8 && ny < pr.bottom + 8;
     if (!overlapsX || !overlapsY) continue;
-    if (sel === ".m-bottom-nav") {
-      ny = Math.max(8, pr.top - h - 12);
-    } else {
-      nx = Math.max(minX(), pr.left - w - 12);
-    }
+    if (sel === ".m-bottom-nav") ny = Math.max(8, pr.top - h - 12);
+    else nx = Math.max(minX(), pr.left - w - 12);
   }
   return clampToSize(nx, ny, w, h);
 }
@@ -113,8 +135,13 @@ function saveDock() {
 
 function defaultDock() {
   const thumb = document.querySelector(".thumb-rail");
-  const rightReserve = thumb ? thumb.getBoundingClientRect().width + 104 : 120;
-  return clampToSize(window.innerWidth - rightReserve, window.innerHeight - 200, 74, 88);
+  const rightReserve = thumb ? thumb.getBoundingClientRect().width + DOCK_W + 28 : DOCK_W + 36;
+  return clampToSize(
+    window.innerWidth - rightReserve,
+    window.innerHeight - DOCK_H - props.bottomPad - 24,
+    DOCK_W,
+    DOCK_H
+  );
 }
 
 function loadPos() {
@@ -122,7 +149,7 @@ function loadPos() {
     const raw = localStorage.getItem(POS_KEY);
     if (raw) {
       const p = JSON.parse(raw);
-      const dock = clampToSize(Number(p.x) || 0, Number(p.y) || 0, 74, 88);
+      const dock = clampToSize(Number(p.x) || 0, Number(p.y) || 0, DOCK_W, DOCK_H);
       dockPos.value = dock;
       pos.value = { ...dock };
       return;
@@ -135,51 +162,44 @@ function loadPos() {
   pos.value = { ...dock };
 }
 
-/** 展开时尽量贴着 dock，只在越界时轻推，避免弹到屏幕角。 */
 function placeExpandedNearDock() {
   const dock = dockPos.value;
-  const w = rootEl.value?.offsetWidth || 320;
-  const h = rootEl.value?.offsetHeight || 360;
-  const dockW = 74;
-  const dockH = 88;
-  // 优先：面板右下角对齐小精灵右下角（右下角浮层展开时几乎不跳）
-  let x = dock.x + dockW - w;
-  let y = dock.y + dockH - h;
+  const idle = idleSize();
+  // 用设计尺寸，不用 offset（停播瞬间 DOM 未稳态时会被内容撑大导致整块「变大」）
+  const w = PANEL_W;
+  const h = PANEL_H;
+  let x = dock.x + idle.w - w;
+  let y = dock.y + idle.h - h;
 
-  // 避让课件右侧缩略图栏与讲义划词浮层
-  const avoidSelectors = [".thumb-rail", ".anno-toolbar"];
-  for (const sel of avoidSelectors) {
+  for (const sel of [".thumb-rail", ".anno-toolbar"]) {
     const el = document.querySelector(sel);
     if (!el) continue;
     const pr = el.getBoundingClientRect();
     if (!pr.width || !pr.height) continue;
     const overlapsX = x + w > pr.left - 8 && x < pr.right + 8;
     const overlapsY = y + h > pr.top - 8 && y < pr.bottom + 8;
-    if (overlapsX && overlapsY) {
-      if (sel === ".thumb-rail") {
-        x = Math.max(minX(), pr.left - w - 12);
-      } else {
-        const above = pr.top - h - 10;
-        y = above >= 8 ? above : Math.min(pr.bottom + 10, window.innerHeight - h - props.bottomPad);
-      }
+    if (!(overlapsX && overlapsY)) continue;
+    if (sel === ".thumb-rail") x = Math.max(minX(), pr.left - w - 12);
+    else {
+      const above = pr.top - h - 10;
+      y = above >= 8 ? above : Math.min(pr.bottom + 10, window.innerHeight - h - props.bottomPad);
     }
   }
-
   pos.value = clampToSize(x, y, w, h);
 }
 
-function restoreDock() {
-  pos.value = nudgeAwayFromChrome(dockPos.value.x, dockPos.value.y, 74, 88);
+function restoreIdle() {
+  const idle = idleSize();
+  pos.value = nudgeAwayFromChrome(dockPos.value.x, dockPos.value.y, idle.w, idle.h);
 }
 
 function onResize() {
   if (expanded.value) placeExpandedNearDock();
-  else restoreDock();
+  else restoreIdle();
 }
 
 function shouldIgnoreDrag(target) {
   if (!target?.closest) return false;
-  // 输入与操作按钮不触发拖拽
   if (target.closest("textarea, input, a, .no-drag")) return true;
   return false;
 }
@@ -195,10 +215,7 @@ function onPointerDown(e) {
   } catch {
     /* ignore */
   }
-  dragOffset = {
-    x: e.clientX - pos.value.x,
-    y: e.clientY - pos.value.y,
-  };
+  dragOffset = { x: e.clientX - pos.value.x, y: e.clientY - pos.value.y };
   e.preventDefault();
 }
 
@@ -206,9 +223,7 @@ function onPointerMove(e) {
   if (!dragging.value) return;
   if (ptrId != null && e.pointerId !== ptrId) return;
   const next = clampPos(e.clientX - dragOffset.x, e.clientY - dragOffset.y);
-  if (Math.abs(next.x - pos.value.x) > 3 || Math.abs(next.y - pos.value.y) > 3) {
-    dragMoved.value = true;
-  }
+  if (Math.abs(next.x - pos.value.x) > 3 || Math.abs(next.y - pos.value.y) > 3) dragMoved.value = true;
   pos.value = next;
 }
 
@@ -226,10 +241,10 @@ function onPointerUp(e) {
 
   if (wasDrag) {
     if (expanded.value) {
-      // 展开态拖完：把「原位」记为当前位置映射回的小精灵锚点（面板右下 → dock 右下）
-      const w = rootEl.value?.offsetWidth || 320;
-      const h = rootEl.value?.offsetHeight || 360;
-      dockPos.value = clampToSize(pos.value.x + w - 74, pos.value.y + h - 88, 74, 88);
+      const w = rootEl.value?.offsetWidth || PANEL_W;
+      const h = rootEl.value?.offsetHeight || PANEL_H;
+      const idle = idleSize();
+      dockPos.value = clampToSize(pos.value.x + w - idle.w, pos.value.y + h - idle.h, idle.w, idle.h);
     } else {
       dockPos.value = { ...pos.value };
     }
@@ -237,46 +252,97 @@ function onPointerUp(e) {
     return;
   }
 
-  // 收起态单击 → 展开，贴着原 dock 位置
+  // 小球 / 竖窗：单击展开面板
   if (!expanded.value) {
     dockPos.value = { ...pos.value };
     saveDock();
+    minimized.value = false;
     expanded.value = true;
     nextTick(() => placeExpandedNearDock());
   }
 }
 
-/** 键盘激活（Enter/Space）：无鼠标坐标，展开并贴着 dock */
 function expandFromKeyboard() {
   if (expanded.value) return;
   dockPos.value = { ...pos.value };
   saveDock();
+  minimized.value = false;
   expanded.value = true;
   nextTick(() => placeExpandedNearDock());
 }
 
-/** 展开态的兜底出口：Esc / 点面板外部都收起 */
 function onDocKeydown(e) {
   if (e.key === "Escape" && expanded.value) collapse();
 }
 function onDocPointerDown(e) {
   if (!expanded.value) return;
+  // 短片 / 口播中不要被外部点击收起：收起会瞬移浮层，听感上像「突然跳到别处」
+  if (props.clipPlaying || props.externalSpeaking) return;
   const t = e.target;
   if (rootEl.value && t instanceof Node && rootEl.value.contains(t)) return;
   collapse();
 }
 
+/** 收起为 9:16 竖窗（仍可显示形象） */
 function collapse() {
+  minimized.value = false;
   expanded.value = false;
-  nextTick(() => {
-    restoreDock();
-  });
+  nextTick(() => restoreIdle());
 }
 
-function stopAll() {
+/** 最小化：头像小球，停视频与口播 */
+function minimize() {
+  stopAll();
+  clipRef.value?.pauseClip?.();
+  expanded.value = false;
+  minimized.value = true;
+  nextTick(() => restoreIdle());
+}
+
+/** 仅停浮层自己的 TTS，不回传 App（供切页 hardStop 调用） */
+function stopLocalSpeech() {
   stop();
+}
+
+function pauseClipInPlace() {
+  if (clipRef.value?.pauseInPlace) clipRef.value.pauseInPlace();
+  else clipRef.value?.pauseClip?.();
+}
+
+function resumeClipInPlace() {
+  return clipRef.value?.resumeInPlace?.();
+}
+
+function getClipRemainingMs() {
+  return Number(clipRef.value?.getRemainingMs?.()) || 0;
+}
+
+function isLocalSpeaking() {
+  return !!speaking.value && !paused.value;
+}
+
+function stopAll(e) {
+  e?.stopPropagation?.();
+  e?.preventDefault?.();
+  stopLocalSpeech();
+  pauseClipInPlace();
   emit("stop-external");
 }
+
+/** 合并「停止 / 播放」：讲话中暂停；空闲从暂停点继续或默认重播 */
+function togglePlay(e) {
+  e?.stopPropagation?.();
+  e?.preventDefault?.();
+  emit("toggle-play");
+}
+
+defineExpose({
+  stopLocalSpeech,
+  pauseClipInPlace,
+  resumeClipInPlace,
+  getClipRemainingMs,
+  isLocalSpeaking,
+});
 
 async function sendQuick() {
   const q = input.value.trim();
@@ -305,21 +371,24 @@ async function sendQuick() {
 function openQa() {
   emit("open-qa");
 }
-
 function goTopic() {
   const id = contextMeta.value?.topic?.id;
   if (id) emit("open-topic", id);
+}
+function onClipEnded(payload) {
+  emit("clip-ended", payload || {});
 }
 
 function applyOpenState() {
   loadPos();
   if (props.defaultExpanded) {
+    minimized.value = false;
     expanded.value = true;
     nextTick(() => placeExpandedNearDock());
     return;
   }
   if (expanded.value) placeExpandedNearDock();
-  else restoreDock();
+  else restoreIdle();
 }
 
 watch(
@@ -327,9 +396,22 @@ watch(
   ([v]) => {
     if (!v) {
       expanded.value = false;
+      minimized.value = false;
       return;
     }
     nextTick(applyOpenState);
+  }
+);
+
+/** 短片阶段：取消最小化并展开，让字幕露出来（已展开则不再重算位置，避免尺寸跳动） */
+watch(
+  () => props.clipPlaying,
+  (on) => {
+    if (!on || !props.visible) return;
+    const wasExpanded = expanded.value;
+    minimized.value = false;
+    expanded.value = true;
+    if (!wasExpanded) nextTick(() => placeExpandedNearDock());
   }
 );
 
@@ -341,12 +423,11 @@ function onSpiritKeydown(e) {
   }
 }
 
-// 移动端首次挂载时 innerWidth/innerHeight 还没稳定，等两帧后再定位一次
 function settlePos() {
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
       if (expanded.value) placeExpandedNearDock();
-      else restoreDock();
+      else restoreIdle();
     });
   });
 }
@@ -384,65 +465,107 @@ onUnmounted(() => {
     v-show="visible"
     ref="rootEl"
     class="spirit-float"
-    :class="{ expanded, dragging, speaking: isSpeaking && !isPaused }"
+    :class="{
+      expanded,
+      minimized,
+      dragging,
+      speaking: !minimized && isSpeaking && !isPaused,
+      'clip-on': !minimized && clipPlaying,
+    }"
     :style="{ left: `${pos.x}px`, top: `${pos.y}px` }"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
     @pointercancel="onPointerUp"
   >
-    <!-- 收起：可拖小精灵（div，避免 button 拦截拖拽） -->
+    <!-- 最小化：知知头像小球，不播视频 -->
     <div
-      v-if="!expanded"
-      class="spirit-dock"
+      v-if="minimized"
+      class="spirit-ball"
       title="拖动或点击展开"
       role="button"
       tabindex="0"
-      aria-label="展开知知对话"
+      aria-label="展开知知"
       @keydown.enter.prevent="expandFromKeyboard"
       @keydown.space.prevent="expandFromKeyboard"
     >
-      <span class="spirit-fig" aria-hidden="true">
-        <i class="hair" /><i class="face" /><i class="body" />
-      </span>
-      <span class="spirit-tag">知知</span>
-      <span v-if="isSpeaking" class="spirit-pulse" />
+      <img class="spirit-ball-face" :src="videoPoster" alt="" draggable="false" />
     </div>
 
-    <!-- 展开：功能面板 -->
-    <div v-else class="spirit-panel">
-      <div class="spirit-panel-head">
-        <div class="spirit-mini">
-          <span class="spirit-fig sm" aria-hidden="true">
-            <i class="hair" /><i class="face" /><i class="body" />
-          </span>
-          <div>
-            <strong>知知</strong>
-            <small>{{ isSpeaking ? (isPaused ? "已暂停" : "讲话中") : "在线" }}</small>
-          </div>
+    <!--
+      收起/展开共用同一个 SpiritAvatarClip：短片阶段强制展开时不能拆掉带声 video，
+      否则会出现「有字幕、无声音、干等到超时才接 TTS」。
+    -->
+    <div
+      v-else
+      :class="expanded ? 'spirit-panel' : 'spirit-dock'"
+      :title="expanded ? undefined : '拖动或点击展开'"
+      :role="expanded ? undefined : 'button'"
+      :tabindex="expanded ? undefined : 0"
+      :aria-label="expanded ? undefined : '展开知知对话'"
+      @keydown.enter.prevent="!expanded && expandFromKeyboard()"
+      @keydown.space.prevent="!expanded && expandFromKeyboard()"
+    >
+      <div :class="expanded ? 'spirit-stage' : 'spirit-dock-stage'">
+        <div class="spirit-frame">
+          <span class="spirit-frame-ornament" aria-hidden="true" />
+          <SpiritAvatarClip
+            ref="clipRef"
+            :variant="expanded ? 'panel' : 'dock'"
+            :src="videoSrc"
+            :poster="videoPoster"
+            :playing="clipPlaying"
+            :speaking="isSpeaking && !isPaused"
+            :muted="clipMuted"
+            @ended="onClipEnded"
+          />
         </div>
-        <button class="icon-btn no-drag" type="button" title="收起" @click="collapse">–</button>
       </div>
 
-      <div class="spirit-line" v-html="renderRichText(line, { math: true })" />
+      <template v-if="expanded">
+        <div class="spirit-side no-drag" @pointerdown.stop>
+          <div class="spirit-side-head">
+            <div>
+              <strong>知知</strong>
+              <small>{{ statusLabel }}</small>
+            </div>
+            <div class="spirit-head-actions">
+              <button class="icon-btn" type="button" title="收起竖窗" aria-label="收起竖窗" @click.stop="collapse">○</button>
+              <button class="icon-btn" type="button" title="最小化" aria-label="最小化" @click.stop="minimize">–</button>
+            </div>
+          </div>
 
-      <textarea
-        v-model="input"
-        class="no-drag"
-        rows="2"
-        placeholder="提问…"
-        @keydown="onSpiritKeydown"
-      />
+          <div class="spirit-line" v-html="renderRichText(line, { math: true })" />
 
-      <div class="spirit-actions no-drag">
-        <button class="btn" type="button" :disabled="loading || !backendOk || !input.trim()" @click="sendQuick">
-          {{ loading ? "…" : "发送" }}
-        </button>
-        <button class="btn ghost" type="button" @click="openQa">答疑空间</button>
-        <button class="btn ghost" type="button" @click="goTopic">学习台</button>
-        <button class="btn ghost" type="button" @click="stopAll">停止</button>
-      </div>
-      <p v-if="error" class="err">{{ error }}</p>
+          <textarea
+            v-model="input"
+            rows="2"
+            placeholder="提问…"
+            @keydown="onSpiritKeydown"
+          />
+
+          <div class="spirit-actions">
+            <button class="btn" type="button" :disabled="loading || !backendOk || !input.trim()" @click.stop="sendQuick">
+              {{ loading ? "…" : "发送" }}
+            </button>
+            <button class="btn ghost" type="button" @click.stop="openQa">答疑空间</button>
+            <button class="btn ghost" type="button" @click.stop="goTopic">学习台</button>
+            <button
+              class="btn ghost"
+              type="button"
+              :title="isSpeaking && !isPaused ? '暂停' : '从暂停处继续 / 播放'"
+              @click.stop="togglePlay"
+            >
+              {{ isSpeaking && !isPaused ? "停止" : "播放" }}
+            </button>
+          </div>
+          <p v-if="error" class="err">{{ error }}</p>
+        </div>
+      </template>
+      <template v-else>
+        <span class="spirit-tag">知知</span>
+        <span v-if="(isSpeaking && !isPaused) || clipPlaying" class="spirit-pulse" />
+      </template>
     </div>
   </div>
 </template>
@@ -457,171 +580,264 @@ onUnmounted(() => {
 .spirit-float.dragging {
   cursor: grabbing;
 }
-.spirit-dock:focus-visible {
+.spirit-dock:focus-visible,
+.spirit-ball:focus-visible {
   outline: 2px solid #6658df;
   outline-offset: 3px;
 }
-.spirit-dock {
-  width: 74px;
+
+/* —— 最小化：头像小球 —— */
+.spirit-ball {
+  width: 56px;
+  height: 56px;
   border: 0;
-  padding: 8px 6px 10px;
-  border-radius: 22px;
-  background: rgba(24, 38, 63, 0.92);
-  color: #fff;
-  box-shadow: 0 14px 36px rgba(18, 40, 48, 0.28);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
+  padding: 0;
+  border-radius: 50%;
+  overflow: hidden;
   cursor: grab;
   position: relative;
   outline: none;
+  background:
+    linear-gradient(160deg, #f7f1ff 0%, #e4d4f6 100%);
+  box-shadow:
+    0 10px 24px rgba(72, 48, 120, 0.28),
+    inset 0 0 0 2px rgba(255, 255, 255, 0.85),
+    inset 0 0 0 3px rgba(155, 122, 216, 0.45);
+}
+.spirit-float.dragging .spirit-ball {
+  cursor: grabbing;
+}
+.spirit-ball-face {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* 裁到脸部附近 */
+  object-position: center 18%;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* —— 收起：保留背景 + 花边竖窗 —— */
+.spirit-dock {
+  width: 108px;
+  height: 192px;
+  border: 0;
+  padding: 0;
+  border-radius: 26px;
+  background: transparent;
+  color: #18263f;
+  display: block;
+  cursor: grab;
+  position: relative;
+  outline: none;
+  overflow: visible;
 }
 .spirit-float.dragging .spirit-dock {
   cursor: grabbing;
 }
+.spirit-dock-stage {
+  width: 100%;
+  height: 100%;
+}
+.spirit-dock .spirit-frame {
+  width: 100%;
+  height: 100%;
+}
+.spirit-dock .spirit-frame :deep(.spirit-clip) {
+  height: 100%;
+  aspect-ratio: auto;
+  border-radius: 18px;
+}
+
+/* 花边外框：双线 + 角饰 */
+.spirit-frame {
+  position: relative;
+  box-sizing: border-box;
+  padding: 5px;
+  border-radius: 24px;
+  background:
+    linear-gradient(160deg, #f7f1ff 0%, #ebe1fb 42%, #d9c8f2 100%);
+  box-shadow:
+    0 14px 32px rgba(72, 48, 120, 0.22),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.75);
+}
+.spirit-frame::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 20px;
+  border: 1.5px solid rgba(124, 92, 196, 0.45);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.55);
+  pointer-events: none;
+  z-index: 2;
+}
+.spirit-frame-ornament {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+.spirit-frame-ornament::before,
+.spirit-frame-ornament::after {
+  content: "";
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border: 2px solid #9b7ad8;
+  border-radius: 3px;
+  opacity: 0.85;
+}
+.spirit-frame-ornament::before {
+  top: 7px;
+  left: 7px;
+  border-right: 0;
+  border-bottom: 0;
+}
+.spirit-frame-ornament::after {
+  right: 7px;
+  bottom: 7px;
+  border-left: 0;
+  border-top: 0;
+}
 .spirit-tag {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 10px;
+  z-index: 4;
+  padding: 3px 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(155, 122, 216, 0.35);
+  box-shadow: 0 6px 14px rgba(72, 48, 120, 0.12);
   font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
+  text-align: center;
+  pointer-events: none;
+  color: #5448b8;
 }
 .spirit-pulse {
   position: absolute;
-  inset: -4px;
-  border-radius: 26px;
+  inset: -6px;
+  border-radius: 30px;
   border: 2px solid #9be2cd;
   animation: pulse 1.2s ease-out infinite;
   pointer-events: none;
+  z-index: 5;
 }
 @keyframes pulse {
   from {
     opacity: 0.9;
-    transform: scale(0.96);
+    transform: scale(0.98);
   }
   to {
     opacity: 0;
-    transform: scale(1.08);
+    transform: scale(1.06);
   }
 }
-.spirit-fig {
-  position: relative;
-  width: 46px;
-  height: 58px;
-  display: block;
-}
-.spirit-fig .hair,
-.spirit-fig .face,
-.spirit-fig .body {
-  position: absolute;
-  display: block;
-}
-.spirit-fig .hair {
-  top: 2px;
-  left: 8px;
-  width: 30px;
-  height: 16px;
-  background: #1d2636;
-  border-radius: 12px 12px 4px 4px;
-}
-.spirit-fig .face {
-  top: 12px;
-  left: 11px;
-  width: 24px;
-  height: 28px;
-  background: #e7b6a0;
-  border-radius: 50% 50% 46% 46%;
-}
-.spirit-fig .face::before,
-.spirit-fig .face::after {
-  content: "";
-  position: absolute;
-  top: 12px;
-  width: 3px;
-  height: 3px;
-  background: #24313d;
-  border-radius: 50%;
-}
-.spirit-fig .face::before {
-  left: 6px;
-}
-.spirit-fig .face::after {
-  right: 6px;
-}
-.spirit-fig .body {
-  bottom: 0;
-  left: 8px;
-  width: 30px;
-  height: 22px;
-  background: #2a6268;
-  border-radius: 12px 12px 6px 6px;
-}
-.spirit-float.speaking .face {
-  animation: talk 0.28s infinite alternate;
-}
-@keyframes talk {
-  to {
-    filter: brightness(1.05);
-  }
-}
-.spirit-fig.sm {
-  width: 40px;
-  height: 50px;
-  flex: none;
-}
+
+/* —— 展开：横向；宽高锁死，停播/长字幕不得把整块撑大 —— */
 .spirit-panel {
-  width: min(320px, calc(100vw - 24px));
-  background: #fff;
-  border: 1px solid #d7e5df;
-  border-radius: 18px;
-  box-shadow: 0 18px 48px rgba(18, 40, 48, 0.22);
-  padding: 12px;
+  width: min(360px, calc(100vw - 24px));
+  height: 280px;
+  max-height: min(280px, calc(100vh - 24px));
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid #e4e6f2;
+  border-radius: 20px;
+  box-shadow: 0 18px 48px rgba(18, 28, 48, 0.22);
+  padding: 10px;
   cursor: grab;
+  backdrop-filter: blur(8px);
+  overflow: hidden;
 }
-.spirit-panel-head {
+.spirit-stage {
+  width: 120px;
+  height: 100%;
+  border-radius: 24px;
+  overflow: hidden;
+  background: transparent;
+  align-self: stretch;
+}
+.spirit-stage .spirit-frame {
+  width: 100%;
+  height: 100%;
+}
+.spirit-stage .spirit-frame :deep(.spirit-clip) {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  border-radius: 18px;
+}
+.spirit-side {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: default;
+  overflow: hidden;
+}
+.spirit-side-head {
   display: flex;
   justify-content: space-between;
-  gap: 8px;
   align-items: flex-start;
-  margin-bottom: 8px;
-}
-.spirit-mini {
-  display: flex;
   gap: 8px;
-  align-items: center;
-  min-width: 0;
 }
-.spirit-mini strong {
+.spirit-side-head strong {
   display: block;
   font-size: 13px;
   color: #18263f;
 }
-.spirit-mini small {
+.spirit-side-head small {
   display: block;
+  margin-top: 2px;
   font-size: 11px;
   color: #6d7f8c;
-  margin-top: 2px;
+}
+.spirit-head-actions {
+  display: inline-flex;
+  gap: 6px;
+  flex: none;
 }
 .icon-btn {
   width: 28px;
   height: 28px;
   border: 1px solid #dce6e1;
   border-radius: 8px;
-  background: #f5faf7;
+  background: #f5f7fb;
   color: #456;
-  font-size: 16px;
+  font-size: 13px;
   line-height: 1;
   cursor: pointer;
+  flex: none;
+}
+.icon-btn:hover {
+  background: #eef0ff;
+  color: #5448b8;
 }
 .spirit-line {
-  background: #f0f7f3;
+  background: #f3f5fb;
   border-radius: 12px;
-  padding: 10px 12px;
-  font-size: 13px;
-  line-height: 1.55;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.45;
   color: #2c4450;
-  min-height: 52px;
-  margin-bottom: 8px;
+  flex: 0 0 auto;
+  height: 44px;
+  max-height: 44px;
+  overflow: hidden;
   word-break: break-word;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 .spirit-line :deep(.md-p) {
   margin: 0 0 4px;
@@ -629,13 +845,14 @@ onUnmounted(() => {
 .spirit-line :deep(.md-p:last-child) {
   margin-bottom: 0;
 }
-.spirit-panel textarea {
+.spirit-side textarea {
   width: 100%;
+  flex: 0 0 auto;
   border: 1px solid #d5e0db;
   border-radius: 10px;
-  padding: 8px 10px;
+  padding: 7px 9px;
   font: inherit;
-  font-size: 13px;
+  font-size: 12px;
   resize: none;
   background: #fafcfb;
   color: #18263f;
@@ -643,37 +860,65 @@ onUnmounted(() => {
 }
 .spirit-actions {
   display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-top: 8px;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
 }
 .btn {
   border: 0;
   border-radius: 10px;
-  padding: 7px 12px;
+  padding: 7px 10px;
   background: #18263f;
   color: #fff;
   font-size: 12px;
   font-weight: 750;
   cursor: pointer;
+  text-align: left;
 }
 .btn.ghost {
-  background: #e8f3ed;
-  color: #185c53;
+  background: #eef0ff;
+  color: #5448b8;
 }
 .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 .err {
-  margin: 6px 0 0;
+  margin: 0;
   color: #b95f51;
   font-size: 12px;
 }
 
 @media (max-width: 720px) {
+  .spirit-dock {
+    width: 96px;
+    height: 170px;
+  }
   .spirit-panel {
-    width: min(300px, calc(100vw - 20px));
+    width: min(320px, calc(100vw - 16px));
+    height: 260px;
+    max-height: min(260px, calc(100vh - 16px));
+    grid-template-columns: 100px minmax(0, 1fr);
+    gap: 8px;
+    padding: 8px;
+  }
+  .spirit-stage {
+    width: 100px;
+  }
+}
+
+@media (max-height: 640px) {
+  .spirit-line {
+    min-height: 36px;
+    max-height: 56px;
+  }
+  .spirit-actions {
+    gap: 4px;
+  }
+  .btn {
+    padding: 6px 9px;
   }
 }
 </style>

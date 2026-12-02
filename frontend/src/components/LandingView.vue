@@ -46,7 +46,14 @@ const features = [
         </div>
 
         <figure class="hero-art">
-          <img src="/companion.svg" width="620" height="490" alt="戴着微笑面罩的知知学习搭子，浮在决策路径图上" />
+          <div class="hero-portrait">
+            <img
+              src="/avatar/zhizhi-fullbody.png"
+              width="1080"
+              height="1764"
+              alt="知知全身像，决策理论学习搭子"
+            />
+          </div>
           <figcaption>
             <span class="available"><i aria-hidden="true" /> 知知 · 学习搭子</span>
             <span>随时听你提问</span>
@@ -203,9 +210,10 @@ const features = [
 }
 .hero {
   display: grid;
-  grid-template-columns: 1.02fr 1fr;
+  /* 右侧留给竖版全身像，左文右图 */
+  grid-template-columns: minmax(0, 1.15fr) minmax(260px, 0.72fr);
   align-items: center;
-  gap: clamp(28px, 5.3vw, 80px);
+  gap: clamp(28px, 5.3vw, 64px);
   padding-block: clamp(48px, 6.3vw, 96px) clamp(45px, 5vw, 74px);
 }
 .eyebrow {
@@ -282,17 +290,26 @@ const features = [
 }
 .hero-art {
   min-width: 0;
-  margin: 0;
+  max-width: 360px;
+  margin: 0 auto;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 20px;
+  border-radius: 22px;
   background: #fff;
   box-shadow: 0 18px 45px rgba(32, 36, 58, 0.07);
+}
+.hero-portrait {
+  /* 竖版全身像画框：略收顶底空白，完整露出头到脚 */
+  aspect-ratio: 9 / 14;
+  background: linear-gradient(180deg, #e8d7f4 0%, #dcc8ef 100%);
+  overflow: hidden;
 }
 .hero-art img {
   display: block;
   width: 100%;
-  height: auto;
+  height: 100%;
+  object-fit: contain;
+  object-position: center bottom;
 }
 .hero-art figcaption {
   display: flex;
@@ -456,10 +473,11 @@ const features = [
   .primary {
     min-height: 48px;
   }
-  .hero-art img {
-    aspect-ratio: 1.51;
-    object-fit: cover;
-    object-position: center center;
+  .hero-art {
+    max-width: 300px;
+  }
+  .hero-portrait {
+    aspect-ratio: 9 / 13;
   }
   .feature-list {
     grid-template-columns: 1fr;

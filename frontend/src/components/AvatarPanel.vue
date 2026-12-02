@@ -1,5 +1,6 @@
 <script setup>
 import { renderRichText } from "../utils/renderRichText";
+import ZhizhiPromoClip from "./ZhizhiPromoClip.vue";
 
 defineProps({
   speaking: { type: Boolean, default: false },
@@ -17,15 +18,8 @@ defineEmits(["play", "pause", "resume", "stop", "prev", "next"]);
 <template>
   <aside class="avatar-panel card" :class="{ compact }">
     <div class="avatar-scene" :class="{ speaking: speaking && !paused }">
-      <div class="figure">
-        <div class="hair" />
-        <div class="face">
-          <span class="eye l" /><span class="eye r" />
-          <span class="mouth" />
-        </div>
-        <div class="body" />
-      </div>
-      <div class="wave" aria-hidden="true"><i /><i /><i /><i /><i /></div>
+      <!-- G01 问候短片：替换原 CSS 占位形象；播完停末帧 -->
+      <ZhizhiPromoClip variant="home" />
     </div>
 
     <div class="avatar-status">
@@ -74,7 +68,7 @@ defineEmits(["play", "pause", "resume", "stop", "prev", "next"]);
   padding: 17px;
 }
 .avatar-scene {
-  height: 220px;
+  height: 240px;
   background: radial-gradient(circle at 50% 35%, #f1edff 0%, #e8e7ff 54%, #dcdafa 100%);
   border: 1px solid #e8e4ff;
   border-radius: 19px;
@@ -83,109 +77,8 @@ defineEmits(["play", "pause", "resume", "stop", "prev", "next"]);
   display: grid;
   place-items: center;
 }
-.figure {
-  position: relative;
-  width: 120px;
-  height: 160px;
-}
-.hair {
-  position: absolute;
-  left: 18px;
-  top: 8px;
-  width: 84px;
-  height: 50px;
-  border-radius: 40px 40px 18px 18px;
-  background: linear-gradient(145deg, #343858, #242742);
-}
-.face {
-  position: absolute;
-  left: 28px;
-  top: 28px;
-  width: 64px;
-  height: 72px;
-  border-radius: 28px;
-  background: linear-gradient(160deg, #fff0e3, #f9d9cb 50%, #eab7af);
-}
-.eye {
-  position: absolute;
-  top: 28px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #2a2d45;
-}
-.eye.l {
-  left: 16px;
-}
-.eye.r {
-  right: 16px;
-}
-.mouth {
-  position: absolute;
-  left: 50%;
-  bottom: 18px;
-  width: 16px;
-  height: 5px;
-  margin-left: -8px;
-  border-radius: 8px;
-  background: #9a6070;
-  transform: scaleY(0.45);
-}
-.avatar-scene.speaking .mouth {
-  animation: mouthTalk 0.22s ease-in-out infinite alternate;
-}
-@keyframes mouthTalk {
-  from {
-    transform: scaleY(0.35);
-  }
-  to {
-    transform: scaleY(1.6);
-  }
-}
-.body {
-  position: absolute;
-  left: 20px;
-  bottom: 0;
-  width: 80px;
-  height: 70px;
-  border-radius: 22px 22px 12px 12px;
-  background: linear-gradient(160deg, #766bee, #4a48bb);
-}
-.wave {
-  position: absolute;
-  right: 14px;
-  bottom: 12px;
-  display: flex;
-  gap: 3px;
-  align-items: flex-end;
-  height: 22px;
-}
-.wave i {
-  width: 3px;
-  height: 5px;
-  border-radius: 3px;
-  background: #726ce2;
-  display: block;
-}
-.avatar-scene.speaking .wave i {
-  animation: voicewave 0.65s infinite alternate;
-}
-.wave i:nth-child(2) {
-  animation-delay: 0.1s;
-}
-.wave i:nth-child(3) {
-  animation-delay: 0.2s;
-}
-.wave i:nth-child(4) {
-  animation-delay: 0.08s;
-}
-@keyframes voicewave {
-  from {
-    height: 4px;
-  }
-  to {
-    height: 18px;
-  }
+.avatar-panel.compact .avatar-scene {
+  height: 220px;
 }
 .avatar-status {
   display: flex;

@@ -17,6 +17,18 @@ class Settings(BaseSettings):
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-chat"
 
+    # 阿里云百炼 · Qwen3-TTS（非成片口播）
+    dashscope_api_key: str = ""
+    dashscope_tts_url: str = (
+        "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
+    )
+    tts_model: str = "qwen3-tts-flash"
+    # 系统音色：Cherry 芊悦（默认）/ Serena / Maia …
+    tts_voice: str = "Cherry"
+    tts_language_type: str = "Chinese"
+    # 语速 0.5～2.0；1.0 正常。qwen3-tts-flash 非实时文档未保证支持，会原样下发；无效时可换 realtime / 音频后期
+    tts_rate: float = 1.0
+
     app_host: str = "127.0.0.1"
     app_port: int = 8000
     cors_origins: str = "http://127.0.0.1:5173,http://localhost:5173"
