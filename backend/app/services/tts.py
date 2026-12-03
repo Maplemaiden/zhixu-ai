@@ -32,15 +32,196 @@ def available() -> bool:
     return bool(get_settings().dashscope_api_key.strip())
 
 
+# 与 frontend/src/utils/speakPlain.js 对齐：页码备注、表格、块公式不直念
+_PAGE_REF_RE = (
+    r"[（(]\s*PPT\b[^）)]*[）)]"
+    r"|PPT\s*第\s*[\d\-–—~\s到至、,，]+页"
+    r"|教材(?:实例)?见第\s*\d+\s*页"
+    r"|见\s*PPT\s*第\s*[\d\-–—~\s到至、,，]+页"
+    r"|教材第\s*\d+\s*页"
+    r"|见第\s*\d+\s*页"
+    r"|对应教材页码[：:]\s*[PＰ\d、,，\s]+"
+    r"|页码\s*[·•]?\s*\d+[·•]?(?:\s*[–\-—至到]\s*[·•]?\s*\d+[·•]?)?"
+    r"|\bP\.?\s*\d+\b"
+)
+_OUTLINE_NUM_RE = r"^\s*\d+(?:\.\d+)+\s+"
+_HR_RE = r"^\s*-{3,}\s*$"
+_TABLE_SEP_RE = r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$"
+
+
+def _looks_like_table_row(line: str) -> bool:
+    import re
+
+    s = str(line or "")
+    if "|" not in s:
+        return False
+    if re.match(_TABLE_SEP_RE, s):
+        return True
+    cells = [c for c in s.split("|") if c.strip()]
+    return len(cells) >= 2
+
+
+def _replace_markdown_tables(text: str) -> str:
+    import re
+
+    lines = str(text or "").splitlines()
+    out: list[str] = []
+    i = 0
+    table_count = 0
+    while i < len(lines):
+        if _looks_like_table_row(lines[i]):
+            while i < len(lines) and (
+                _looks_like_table_row(lines[i])
+                or re.match(_TABLE_SEP_RE, lines[i])
+                or not str(lines[i]).strip()
+            ):
+                if (
+                    not str(lines[i]).strip()
+                    and i + 1 < len(lines)
+                    and not _looks_like_table_row(lines[i + 1])
+                ):
+                    break
+                i += 1
+            table_count += 1
+            out.append(
+                "表格内容见屏幕，这里不逐格朗读。"
+                if table_count == 1
+                else "下一张表同样请看屏幕。"
+            )
+            continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
+
+
+def _strip_page_refs(text: str) -> str:
+    import re
+
+    return re.sub(_PAGE_REF_RE, " ", str(text or ""), flags=re.IGNORECASE)
+
+
+def _strip_inline_math(expr: str) -> str:
+    import re
+
+    t = re.sub(r"\\[a-zA-Z]+", " ", str(expr or ""))
+    t = re.sub(r"[{}^_\\$]", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
 def _plain_text(text: str) -> str:
+    """口播纯文本：去页码备注、表格、块公式、Markdown 噪音。"""
     import re
 
     s = str(text or "")
-    s = re.sub(r"\$\$[\s\S]+?\$\$", " ", s)
-    s = re.sub(r"\$[^$\n]+?\$", lambda m: re.sub(r"[$\\{}^_]", " ", m.group(0)), s)
-    s = re.sub(r"[#*`>~]", " ", s)
+    if not s.strip():
+        return ""
+
+    s = _replace_markdown_tables(s)
+    s = re.sub(r"\$\$[\s\S]+?\$\$", "，公式见屏幕，", s)
+    s = re.sub(
+        r"\$([^$\n]+?)\$",
+        lambda m: f" {_strip_inline_math(m.group(1))} " if _strip_inline_math(m.group(1)) else " ",
+        s,
+    )
+    s = _strip_page_refs(s)
+    kept: list[str] = []
+    for line in s.splitlines():
+        if re.match(_HR_RE, line):
+            continue
+        line = re.sub(r"^\s{0,3}>\s?", "", line)
+        line = re.sub(r"^\s*[-*•]\s+", "", line)
+        kept.append(line)
+    s = "\n".join(kept)
+    s = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", s)
+    s = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", s)
+    s = re.sub(r"[*_~`#|>]", " ", s)
+    s = re.sub(r"[（(]\s*[）)]", " ", s)
+    s = re.sub(r"(?:，?\s*公式见屏幕\s*，?\s*)+", "，公式见屏幕，", s)
+    s = re.sub(
+        r"(?:表格内容见屏幕，这里不逐格朗读。\s*|下一张表同样请看屏幕。\s*){2,}",
+        "表格内容见屏幕，这里不逐格朗读。",
+        s,
+    )
     s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"\s+([。；;，,、])", r"\1", s)
+    s = re.sub(r"([。；;])(?:\s*\1)+", r"\1", s)
+    s = re.sub(r"^[，、；;。.\s]+", "", s)
+    s = re.sub(r"[，、；;\s]+$", "", s)
     return s
+
+
+def reading_title_for_speak(title: str) -> str:
+    """讲义小节标题：去掉大纲编号与页码括注。"""
+    import re
+
+    t = re.sub(r"^#+\s*", "", str(title or "")).strip()
+    t = _strip_page_refs(t)
+    t = re.sub(r"[（(]\s*[）)]", " ", t)
+    t = re.sub(_OUTLINE_NUM_RE, "", t)
+    t = re.sub(r"^\s*[一二三四五六七八九十]+[、.．]\s*", "", t)
+    return _plain_text(t)
+
+
+def reading_body_for_speak(
+    text: str,
+    *,
+    max_len: int = 220,
+    omit_title: str = "",
+) -> str:
+    """讲义正文口播片段：表格/公式改提示，并截断。"""
+    import re
+
+    s = str(text or "")
+    lines = s.splitlines()
+    omit = str(omit_title or "").strip()
+    if lines:
+        first_as_title = reading_title_for_speak(lines[0])
+        if omit and first_as_title and (
+            first_as_title == omit
+            or omit in first_as_title
+            or first_as_title in omit
+        ):
+            s = "\n".join(lines[1:])
+        else:
+            # 正文常以「2.1 标题」开头，与口播标题重复
+            s = re.sub(
+                r"^\s*\d+(?:\.\d+)+\s+[^\n]{0,40}\n?",
+                "",
+                s,
+                count=1,
+            )
+    if omit:
+        s = re.sub(
+            r"^\s*" + re.escape(omit) + r"\s*[：:\-—]?\s*",
+            "",
+            s,
+            count=1,
+        )
+    s = _plain_text(s)
+    if omit and s.startswith(omit):
+        s = s[len(omit) :].lstrip(" ：:。；;，,")
+    # 口播片段里公式提示最多保留一次，避免连念
+    if s.count("公式见屏幕") > 1:
+        first = True
+
+        def _one(_m: re.Match) -> str:
+            nonlocal first
+            if first:
+                first = False
+                return "，公式见屏幕，"
+            return "，"
+
+        s = re.sub(r"，?\s*公式见屏幕\s*，?", _one, s)
+        s = re.sub(r"\s+", " ", s).strip(" ，、；;")
+    if not s:
+        return ""
+    if len(s) <= max_len:
+        return s
+    cut = s[:max_len]
+    soft = max(cut.rfind("。"), cut.rfind("；"), cut.rfind("，"), cut.rfind("、"))
+    if soft >= max_len * 0.45:
+        return cut[: soft + 1].strip()
+    return cut.strip()
 
 
 def _chunk_text(text: str, limit: int = _TTS_MAX_CHARS) -> list[str]:

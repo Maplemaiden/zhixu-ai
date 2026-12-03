@@ -41,6 +41,7 @@ import {
 import { deckForChapter, hasLectureDeck } from "./data/lectureSlides";
 import { narrativeFor } from "./data/topicNarratives";
 import { renderRichText } from "./utils/renderRichText";
+import { clipForSpeak, readingBodyForSpeak, readingTitleForSpeak } from "./utils/speakPlain";
 
 const { user, ready: authReady, isLoggedIn, bootstrap, login, register, logout } = useAuth();
 
@@ -1590,8 +1591,21 @@ function openAsk(preset) {
     }
   });
 }
+/** 台内切段：丢掉待接的短片后讲解，停 TTS/短片（不含答疑空间/课件全屏） */
+function stopLessonSpeech() {
+  pendingSpeakAfterLoad = false;
+  resumeJob.value = null;
+  clipPaused.value = false;
+  clearClipPhase({ runTeach: false });
+  stop();
+}
+
 function gotoSection(i, { speak = true } = {}) {
-  section.value = clampSection(i);
+  const next = clampSection(i);
+  const changed = next !== section.value;
+  // 讲解到一半切到案例/决策现场等：先结束当前再播新段
+  if (changed || speak) stopLessonSpeech();
+  section.value = next;
   askOpen.value = section.value === quizSectionIndex.value;
   scrollLessonTop();
   if (speak) playSection();
@@ -1610,8 +1624,10 @@ function sectionSpeech({ afterClip = null } = {}) {
     if (lessonReading.value?.length) {
       lines.push("下面按课程讲义讲解。");
       lessonReading.value.slice(0, 2).forEach((sec) => {
-        lines.push(sec.title);
-        lines.push(String(sec.text || "").replace(/[#|*`]/g, " ").replace(/\s+/g, " ").slice(0, 220));
+        const title = readingTitleForSpeak(sec.title);
+        const body = readingBodyForSpeak(sec.text, { maxLen: 220, omitTitle: title });
+        if (title) lines.push(title);
+        if (body) lines.push(body);
       });
     }
     const details = overviewDetails.value;
@@ -1905,7 +1921,7 @@ async function doAsk() {
 }
 
 function speakAsk() {
-  if (askResult.value?.answer) speakText(String(askResult.value.answer).replace(/\s+/g, " ").slice(0, 280));
+  if (askResult.value?.answer) speakText(clipForSpeak(askResult.value.answer, 280));
 }
 
 const choiceQuizzes = computed(() => quizItems.value.filter((x) => x.type === "choice"));
@@ -2344,7 +2360,7 @@ function runCoach(run) {
             <h2 class="h2">各讲学习台</h2>
             <div class="search">
               <span>⌕</span>
-              <input v-model="search" placeholder="搜索讲次..." aria-label="搜索讲次" />
+              <input v-model="search" placeholder="搜索关键词..." aria-label="搜索关键词" />
             </div>
           </div>
 
@@ -2408,7 +2424,7 @@ function runCoach(run) {
                   :aria-selected="section === i"
                   :title="name"
                   :aria-label="name"
-                  @click="gotoSection(i, { speak: false })"
+                  @click="gotoSection(i)"
                 >
                   <span class="num">{{ i + 1 }}</span>
                   <span class="step-dot-label">{{ name }}</span>
@@ -2543,7 +2559,7 @@ function runCoach(run) {
                   <p class="tiny">共 {{ choiceQuizzes.length }} 题。可以重做一遍，或回到讲解继续看。</p>
                   <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px">
                     <button class="btn btn-primary" type="button" @click="restartQuiz">再做一遍</button>
-                    <button class="btn" type="button" @click="gotoSection(0, { speak: false })">返回讲解</button>
+                    <button class="btn" type="button" @click="gotoSection(0)">返回讲解</button>
                   </div>
                 </div>
                 <div class="quiz" v-else-if="currentQuiz?.type === 'choice'">
@@ -2846,9 +2862,9 @@ function runCoach(run) {
     :external-speaking="spiritExternalSpeaking"
     :external-paused="spiritExternalPaused"
     :external-line="spiritExternalLine"
-    :default-expanded="view === 'classroom'"
+    :default-expanded="false"
     :scene="view"
-    :bottom-pad="72"
+    :bottom-pad="16"
     :video-src="activeClipVideoSrc"
     :video-poster="activeClipPoster"
     :clip-playing="clipPlaying"

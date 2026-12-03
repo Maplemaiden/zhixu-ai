@@ -5,6 +5,7 @@ import { chapters, collectRelatedLectures, readyTopics } from "../data/catalog";
 import { useAskSessions } from "../composables/useAskSessions";
 import { useSpeech } from "../composables/useSpeech";
 import { renderRichText } from "../utils/renderRichText";
+import { clipForSpeak } from "../utils/speakPlain";
 
 const props = defineProps({
   backendOk: { type: Boolean, default: true },
@@ -241,7 +242,7 @@ async function send() {
       question: q,
     });
     schedulePersist();
-    speakText(String(answer).replace(/[#*`$]/g, " ").replace(/\s+/g, " ").slice(0, 360));
+    speakText(clipForSpeak(answer, 360));
   } catch (e) {
     if (myId !== askReqId || e?.name === "AbortError") return;
     followReply = isNearBottom();
@@ -278,7 +279,7 @@ function onKeydown(e) {
 /** 口播某一条回答（替代原来底部的「口播上一条」） */
 function speakOne(m) {
   if (!m || m.role !== "assistant") return;
-  speakText(String(m.text || "").replace(/\s+/g, " ").slice(0, 360));
+  speakText(clipForSpeak(m.text, 360));
 }
 
 function openRelated(topicId) {

@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { api } from "../api";
 import { renderRichText } from "../utils/renderRichText";
+import { clipForSpeak } from "../utils/speakPlain";
 import HintTip from "./HintTip.vue";
 
 const props = defineProps({
@@ -1041,7 +1042,7 @@ async function explainChange() {
     if (mySeq !== explainSeq) return;
     explainText.value = res.answer || "暂时没有生成解释。";
     explainSources.value = res.sources || [];
-    emit("speak", [String(explainText.value).replace(/[#*`$]/g, " ").replace(/\s+/g, " ").slice(0, 360)]);
+    emit("speak", [clipForSpeak(explainText.value, 360)]);
   } catch (e) {
     if (mySeq !== explainSeq) return;
     error.value = e.message || String(e);

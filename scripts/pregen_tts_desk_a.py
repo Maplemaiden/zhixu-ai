@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -73,9 +72,13 @@ def collect_step_and_reading(bucket: dict[str, str]) -> None:
         sections = reading.get("sections") or []
         add_line(bucket, "下面按课程讲义讲解。", "shell:reading")
         for i, sec in enumerate(sections[:2]):
-            add_line(bucket, sec.get("title") or "", f"reading:{mid}:{i}:title")
-            body = re.sub(r"[#|*`]", " ", str(sec.get("text") or ""))
-            body = re.sub(r"\s+", " ", body).strip()[:220]
+            title = tts_svc.reading_title_for_speak(sec.get("title") or "")
+            body = tts_svc.reading_body_for_speak(
+                sec.get("text") or "",
+                max_len=220,
+                omit_title=title,
+            )
+            add_line(bucket, title, f"reading:{mid}:{i}:title")
             add_line(bucket, body, f"reading:{mid}:{i}:body")
 
     # 其它步骤卡（细知识点）也预合成，避免旧入口/答疑跳转漏播

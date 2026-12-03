@@ -1,6 +1,6 @@
 # 知序 AI · 《决策理论与方法》数字人助教 — 交接说明
 
-> 更新时间：2026-12-03  
+> 更新时间：2026-12-03（补：浮层默认竖窗不展开字幕；课件第 1 页本地口播；ngrok 打 8001）  
 > 用途：接手时快速对齐现状。细勾选见 [`项目交付Todolist.md`](项目交付Todolist.md)；选型见 [`docs/技术选型.md`](docs/技术选型.md)；产品回正落地见 [`docs/产品回正落地方案.md`](docs/产品回正落地方案.md)。  
 > UI 深度测试修复清单见 [`修复报告-简版.md`](修复报告-简版.md)。侧栏用按钮折叠（勿再加悬停压开）。  
 > 代码仓库：https://github.com/Maplemaiden/zhixu-ai （勿提交 `.env`）
@@ -17,34 +17,49 @@
 - **登录**：独立页面（`LoginView.vue`），浅色背景上居中白卡；登录/注册切换、显示密码、演示账号两张卡一键填入；顶部「返回宣传页」。  
   两页由 `App.vue` 的 `authStage`（`landing` / `login`）切换，登出后回到宣传页。  
 - **首页**：压缩 Hero + DeepSeek 风格窄对话框；右侧 `AvatarPanel` 播 Q 版问候短片（`G01a`/`G01b`）；输入/点预设后跳进答疑空间并自动提问；保留开始学习 / 继续学习。  
+  - **无顶栏面包屑**（`view === 'home'` 时不渲染「首页」白带）；Hero / 形象区尺寸按原 compact 规格（形象约 260px），勿再为「塞一屏」压矮卡片。  
 - **课程学习**：约 10 个整讲学习台卡片；可进学习台或打开课件。  
 - **学习台**：顶栏步骤按钮（在「返回目录」左侧）：  
   - `0` 讲解（讲义 + 划词标注 + 课件入口）  
   - `1` **案例**（每讲都有；只对照说明，不调参）  
   - `2` **决策现场**（十讲都有；两屏「看清再拍板 → 程序讲解」，数字只信程序。例3-1 / 带伞可再拖概率翻转）  
   - `3` **做题答疑**  
-  - 顶栏切段默认**不**自动口播（`speak: false`）；点「听本段口播」/上下段/教练播放才会播。  
-- **课件讲解**：全屏 `PptClassroom.vue`；浮层知知默认展开（可拖开避开缩略图）。  
+  - **目录/首页进讲**默认自动播开场短片 + 讲解 TTS（`openTopic` 资源加载完后 `playSection`）；**顶栏切段会先停当前口播/短片再播新段**；点「听本段口播」/上下段/教练播放同理。  
+  - 口播中勿误跳：hash 用 `replaceState`；同一讲同一段重复 `openTopic(..., speak:false)` 不停播不滚顶；短片/TTS 播放中点页空白不收起浮层。  
+- **课件讲解**：全屏 `PptClassroom.vue`；进课件仍自动口播第 1 页（十讲首页 wav 打进 `public/avatar/classroom-p1/`，不打云端）；浮层保持竖窗，**不**自动展开字幕栏。  
 - **答疑空间**：嵌在主壳内；浅色 UI；**左侧可展开「历史对话」**（本机按账号存会话，点开可接着问）；右侧按本次回答列相关讲次；`method_id: "course"`。  
 - **浮层知知**（`SpiritFloat.vue` + `SpiritAvatarClip.vue`）：可拖；学习台只留浮层（无右栏大形象）；课件 / 答疑 / 学习台常驻；目录页隐藏；首页大知知在视口时隐藏。  
   - 形象：Q 版竖窗，**保留淡紫背景** + 花边外框；半身裁切（海报/成片同一缩放层，避免播短片忽大忽小）。  
-  - 三态：展开面板 · `○` 收起竖窗 · `–` 最小化头像小球（停视频/口播）；点小球再展开。  
-  - 字幕：短片阶段显示 `avatarClips` 原文；TTS 说完**定格最后一句**，勿回落到课标题。  
+  - **默认竖窗（只播动画/口播，不展开字幕和功能栏）**；点竖窗才展开提问/字幕面板；`○` 收回竖窗；`×` 关闭为头像小球（停视频/口播）。切页、播短片、TTS **都不要**自动展开面板。  
+  - 关闭后：只有再次触发口播/短片才打开竖窗（仍不自动展开面板）；位置 `zhixu_spirit_dock_v4`，关闭态 `zhixu_spirit_minimized_v1`。  
+  - 收起/展开**共用同一** `SpiritAvatarClip`（切展开态勿拆掉带声 `<video>`）。  
+  - 「停止|播放」在展开面板右上（`toggleSpiritPlayback`）：讲话中点停止 = **原位暂停**；再点播放 = **从暂停点续播**（短片 `currentTime`、TTS `pause`/`resume`）。无暂停任务时按当前页默认顺序重播。  
+  - 字幕只在**展开面板**里显示；短片原文 / TTS 定格末句（`frozenSpiritLine`），勿回落到课标题。  
 - **学习台文案**：说明性内容收到标题旁小「?」（`HintTip.vue`）；引导句不常显；案例进页即展开；决策现场方案按钮做成可选卡片。
 
 产品名：**知序 AI**；教师：王军。云数字人按「固定短片复用」规划，不用全程成片；形象为 **Q 版虚拟 IP**（院赛未要求写实真人脸）。  
-侧栏：点 `‹`/`›` 折叠（`zhixu_sidebar_collapsed`）；浮层位置：`zhixu_spirit_dock_v4`；答疑会话：`zhixu_ask_sessions_v1:{userId}`。
+侧栏：点 `‹`/`›` 折叠（`zhixu_sidebar_collapsed`）；浮层位置：`zhixu_spirit_dock_v4`；最小化：`zhixu_spirit_minimized_v1`；答疑会话：`zhixu_ask_sessions_v1:{userId}`。
 
 **口播 / 短片分工**
 
 - **固定触发点成片**（已接入）：Q 版百度数字人 webm；台词 v4（[`docx`](docs/数字人短视频口播句清单-v4.docx) / [`摘要`](docs/数字人短视频口播句清单-v4.md)）；成片清单 [`docs/数字人短视频-v4-Q版成片清单.md`](docs/数字人短视频-v4-Q版成片清单.md)。  
   - 映射与字幕：[`frontend/src/data/avatarClips.js`](frontend/src/data/avatarClips.js)  
   - 静态资源：`frontend/public/avatar/{id}.webm` + 海报 / 全身静帧；源目录 `backend/data/avatar_videos_v4/`（gitignore）  
-  - 播放：`App.vue` → 浮层 `SpiritAvatarClip`；首页 `ZhizhiPromoClip`  
+  - 播放：`App.vue` → 浮层 `SpiritAvatarClip`；首页 `AvatarPanel` 内 `ZhizhiPromoClip`  
   - **次序**：短片（自带声）→ 结束后再接长讲解 TTS；播放中勿叠百炼/浏览器口播  
   - 触发：进讲解 `LnA` · 案例 `G13` · 决策现场 `LnCk` · 做题 `G04` · 拍板 `G05`→`G06/G07/G09` · 小测 `G10/G11` · 答疑开场 `G03` · 首页 `G01a/b`  
   - **不含 X 系列**（拖概率加料暂未做）  
+  - **切页硬停**：`hardStopAllSpeech()`（改 `view` 前调用）停短片 + 学习台 TTS + 答疑 + 课件 + 浮层本地口播，再播新页开场，避免叠音（如答疑未说完回首页）。  
+  - **原位暂停**：`clipPaused` + `pauseInPlace` / `resumeInPlace`；暂停勿切回海报、勿重算浮层尺寸。  
 - **其余长讲解 / 答疑**：百炼 TTS（芊悦 `Cherry`）；失败降级浏览器 `speechSynthesis`。  
+  - **内容哈希缓存**：`backend/app/services/tts.py` 按「模型+音色+语速+正文」落 `backend/data/tts_cache/h_*.wav`（gitignore）；命中不打云端。  
+  - **学习台固定稿预合成（范围 A）**：步骤卡 + 讲义前 2 节切片 + 案例/现场壳文案，约 787 句。  
+    - 预合成：`backend\.venv\Scripts\python.exe scripts\pregen_tts_desk_a.py`  
+    - 映射表：`scripts\build_tts_desk_map.py` → `backend/data/tts_desk_a_map.json`  
+    - 前端一次拉 `GET /tts/desk_map`，固定稿**直出** `/tts/file/…`，勿再逐句 `POST /tts/speak`（否则句间仍会卡几百毫秒）。  
+    - 进讲播短片时 `prefetchLines` 预热后续讲解音频。  
+  - **课件第 1 页**：十讲首页共 20 句已打成静态 wav（`frontend/public/avatar/classroom-p1/` + `classroomPage1Tts.js`），进课件立刻播、不打云端；重建 `scripts/pregen_tts_classroom_page1.py`。后续页仍按句预取，不整本预热。  
+  - 答疑 / 浮层追问仍是 AI 动态稿，走即时合成（可命中哈希缓存）。  
 - 重做成片：`scripts/batch_tts_v4.py`（Cherry 1.0× mp3）→ ngrok 公网直链 → `scripts/batch_baidu_dh_v4.py`（需 `BAIDU_DH_AUTH`，Q 版 `figureId=4015264`）。
 
 ---
@@ -101,7 +116,7 @@
 | 账号 | SQLite（`backend/data/*.db` 已 gitignore）；演示 `demo/demo123` |
 | LLM | DeepSeek（`.env`）；402/无 Key 有降级 |
 | 检索 | 关键词切片 RAG（Chroma 二期） |
-| TTS | 百炼 `qwen3-tts-flash`；默认音色 `Cherry`（芊悦）；`rate≠1` 时服务端 **ffmpeg atempo 本地变速**（云端该模型不吃 rate）；依赖 `imageio-ffmpeg`；缓存 `backend/data/tts_cache/`（gitignore） |
+| TTS | 百炼 `qwen3-tts-flash`；默认 `Cherry`；内容哈希缓存 + 学习台 A 预合成（`tts_desk_a_map.json` / `GET /tts/desk_map`）+ 课件第 1 页静态 wav；`rate≠1` 时本地 ffmpeg atempo；依赖 `imageio-ffmpeg`；`tts_cache/` gitignore |
 | 数字人 | 浮层知知 + TTS；Q 版固定短片 v4（38 条 webm）已接入触发点；X 系列未做 |
 
 ---
@@ -122,8 +137,8 @@ npm run dev
 ```
 
 - 开发页：http://127.0.0.1:5173/  
-- 打包给别人测 / ngrok：`cd frontend && npm run build` 后开 http://127.0.0.1:8001/（ngrok 打 `8001`，改前端后要重新 build）  
-- 远端临时：`ngrok http 127.0.0.1:8001`（免费版先点 Visit Site）  
+- 打包给别人测 / ngrok：`cd frontend && npm run build` 后开 http://127.0.0.1:8001/（ngrok **打 `8001`**，不要打 `8765` 音频目录；改前端后要重新 build）  
+- 远端临时：`ngrok http 127.0.0.1:8001`（免费版先点 Visit Site）。**本机断网后公网链接失效**；本机仍可用 `5173` / `8001`。  
 - 健康：`GET /health`（看 `llm_configured` / `tts_configured`）· 文档：`/docs`  
 - `.env.example` → `.env`：`DEEPSEEK_API_KEY`、`DASHSCOPE_API_KEY`；可选 `TTS_VOICE=Cherry`、`TTS_RATE=1.0`  
 - 女声音色试听：http://127.0.0.1:8001/tts/preview （或 `5173/tts-voices.html`）  
@@ -141,7 +156,7 @@ npm run dev
 | `POST /teach/classify` | 方法分类兜底 |
 | `POST /compute/expected_value` · `/uncertainty` · `/madm` · `/formula` | Solver（决策现场调用） |
 | `GET /quiz/{id}` · `POST /quiz/grade` | 题库与判分 |
-| `POST /tts/speak` · `GET /tts/voices` · `GET /tts/preview` · `GET /tts/file/{name}` | 百炼口播；本地变速缓存文件 |
+| `POST /tts/speak` · `GET /tts/desk_map` · `GET /tts/voices` · `GET /tts/preview` · `GET /tts/file/{name}` | 口播；desk_map=学习台固定稿直出；file=本地缓存 |
 
 学习段 `section`：`0` 讲解 · `1` 案例 · `2` 决策现场 · `3` 做题答疑。前端会把实际段名当 `section_label` 传给 `ask`。
 
@@ -158,12 +173,15 @@ npm run dev
 7. 案例和决策现场分开：对照文案进案例段，两屏引导 / 调参 / 翻转进决策现场。拍板屏不要剧透最优答案。教材原表进决策现场时格子加总须与结论一致，对不上只放案例段（例3-2）。例3-1 不要再拆回三屏或加「一定好/一定差」热身问。新现场用 `storyPlay`，不要各讲手写一套两屏字段。  
 8. 决策现场口播用老师对学生的语气（见 [`docs/决策现场-口播语气.md`](docs/决策现场-口播语气.md)）：第一屏不说验算/揭晓；少堆拍板；概率读成「七成」；第二屏说「按期望值，也是××」。云数字人短片文案用**课堂口语体**（见口播句清单），勿堆「啦/哈/哦/嘛」。  
 9. 答疑多轮：前端带最近 6 条、后端每条再截 600 字；历史列表只解决「找回旧对话」，不扩大模型窗口。要加长窗口需前后端一起改。  
-10. TTS：`useSpeech` 优先 `POST /tts/speak`，失败再浏览器；cancel 后稍等再 speak；本地 `/tts/file/…` 在开发态须走 `/api` 前缀。  
+10. TTS：学习台固定稿先 `ensureDeskMap` / `prefetchLines`，有 map 直出 `/tts/file`；课件第 1 页走静态 wav；动态稿才 `POST /tts/speak`。失败再浏览器。改讲义口播后重跑 `pregen_tts_desk_a.py` + `build_tts_desk_map.py`；改课件首页口播后重跑 `pregen_tts_classroom_page1.py`。  
+    课件口播按句播、按句预取下一页，勿整页/整本一块请求。  
 11. 短片台词只改 v4 清单；决策现场按 lab 条数配片，勿再写成「每讲一条」。成片 id 与 `avatarClips.js` / `public/avatar/` 文件名一致。  
 12. 不提交 `.env` / `*.db` / `node_modules` / `frontend/dist` / `tts_cache` / `avatar_tts_v4` / `avatar_videos_v4`。看 `8001` 打包页须先 `npm run build`。  
-13. 短片播完再接 TTS；短片自带声，播放中勿叠浏览器/百炼口播。首页形象区勿压得太矮（脸会被裁）。  
-14. 浮层用 Q 版、保留背景+花边，勿再抠图（衣服也是淡紫，易误伤）。待命海报与成片须同一裁切几何。字幕定格末句（`useSpeech` 播完勿清空 `currentLine`）。  
-15. 宣传页只放静态全身像，勿再挂 `companion.svg` 占位或宣传页短片。
+13. 短片播完再接 TTS；短片自带声，播放中勿叠浏览器/百炼口播。首页形象区勿压得太矮（脸会被裁）；**不要**为塞一屏去压矮 Hero 卡片——省高度优先去掉首页顶栏白带。  
+14. 浮层用 Q 版、保留背景+花边，勿再抠图。待命海报与成片须同一裁切几何。**默认竖窗只播动画，勿自动展开字幕/功能栏**（点竖窗才展开）。最小化后触发才打开竖窗。字幕定格末句（`frozenSpiritLine`，勿回落课标题）。  
+15. 宣传页只放静态全身像，勿再挂 `companion.svg` 占位或宣传页短片。  
+16. 切页先 `hardStopAllSpeech()` 再改 `view`。浮层停止=原位暂停，播放=从暂停点续；勿在暂停时切海报，**也勿因短片/TTS 强制展开面板**。  
+17. 进讲开场短片：`SpiritFloat` 收起/展开共用一个 video 节点；自动播放失败时立即结束短片阶段并可用 TTS 补念开场句。
 
 ---
 
@@ -191,24 +209,30 @@ npm run dev
 - [x] Q 版短片成片（Cherry 音频驱动 · 38 条，无 X）并接入产品触发点  
 - [x] 浮层知知竖窗改版（花边框 / 最小化小球 / 短片→TTS 时序 / 字幕定格）  
 - [x] 宣传页换 Q 版静态全身像  
+- [x] 切页硬停口播；浮层停止/播放合并 + 原位暂停续播；字幕勿回落课标题  
+- [x] 首页去掉「首页」顶栏白带（卡片尺寸保持原 compact）  
+- [x] 学习台固定口播预合成 A（desk_map + 内容哈希缓存；进讲自动播短片→TTS；句间预取）  
+- [x] 口播中防误跳（hash replaceState；同段重复进入不停播滚顶；播时不点空白收浮层）  
+- [x] 课件第 1 页静态口播（十讲 20 句 wav，进课件不打云端）  
+- [x] 浮层默认竖窗：自动播动画/口播，不自动展开字幕和功能栏  
 - [ ] 错题回流 / 题库加量打磨  
 - [ ] X 系列短片（拖概率翻转加料）可选  
 - [ ] 加载态 G12 是否常播：暂未强制接入  
 
 **刻意二期**：全程云口型实时驱动、Chroma、内嵌原始 pptx 编辑器、DEA 完整 CCR / 目标规划单纯形、正式上云。
 
-**小债**：请求日志；`README` 可能过时；看打包页须先 `npm run build` 再开 `8001`（开发看 `5173`）；端口占用清 `8001`/`5173`。贝叶斯 `post` / `post2` 未挂两屏；AHP 教案矩阵 CR 偏高（原表如此）；`修复报告-简版.md` / `CaseLab` 壳仍可能出现历史名「实验台」「实验进度」。案例段 walkthrough 口播未按同一语气重写。答疑发给模型仍只带最近 6 条。
+**小债**：请求日志；`README` 可能过时；看打包页须先 `npm run build` 再开 `8001`（开发看 `5173`）；端口占用清 `8001`/`5173`。贝叶斯 `post` / `post2` 未挂两屏；AHP 教案矩阵 CR 偏高（原表如此）；`修复报告-简版.md` / `CaseLab` 壳仍可能出现历史名「实验台」「实验进度」。案例段 walkthrough 口播未按同一语气重写。答疑发给模型仍只带最近 6 条。浏览器 `speechSynthesis.pause/resume` 偶发不稳（云 TTS 路径为主）。
 
 ---
 
 ## 7. 接手 15 分钟
 
 1. 起后端 `8001 --reload` + 前端；打开应是**宣传页**（右侧静态全身像，不是旧 companion 占位）→「登录学习」→ `demo/demo123`；看 `/health` 的 `llm_configured` / `tts_configured`。  
-2. 首页：右侧 Q 版知知应播问候短片（脸在画面中）；窄对话框提问应跳进答疑空间；侧栏用按钮折叠。  
-3. 第二讲学习台：点「听本段口播」应先播 `L2A` 短片再 TTS（字幕定格末句）；顶栏干切段不自动播。案例 `G13`、决策现场例3-1 `L2C1`、做题 `G04` 同理。顶栏第 3 步应写「决策现场」。  
-4. 浮层：花边竖窗可拖；展开后 `–` 变头像小球并停播，`○` 收起竖窗；播短片时画面大小应与待命一致、不露腿。  
-5. 第一讲带伞两屏（可翻转）；第三讲换准则；第四～八、十讲先拍板再程序；第七讲 AHP 出权重/CR；第九讲可切 TOPSIS。  
-6. 打开答疑空间应播 `G03`；课件/答疑有浮层；答疑左侧可展开历史。看 8001 若旧 UI，先 `npm run build` 再 Ctrl+F5。  
+2. 首页：**无「首页」顶栏白带**；右侧 Q 版知知应播问候短片（脸在画面中）；窄对话框提问应跳进答疑空间；侧栏用按钮折叠。  
+3. 从目录进第二讲：应自动先播 `L2A` 再 TTS；浮层保持竖窗、**不要**自动弹出字幕栏。固定稿走 `/tts/desk_map` + `/tts/file`。顶栏干切段不自动播。案例 `G13`、决策现场例3-1 `L2C1`、做题 `G04` 同理。  
+4. 浮层：默认花边竖窗（可拖、可自动播）；点竖窗才出功能栏和字幕；`○` 收回竖窗，`–` 变小球并停播。最小化后再触发口播才打开竖窗。展开后「停止|播放」：停=原位暂停，再播=从暂停点续。  
+5. 进课件第 1 页应几乎马上出声（本地 wav）；浮层仍是竖窗，点开才看到字幕。第一讲带伞两屏（可翻转）；第三讲换准则；第四～八、十讲先拍板再程序；第七讲 AHP 出权重/CR；第九讲可切 TOPSIS。  
+6. 打开答疑空间应播 `G03`；答疑说到一半回首页应立刻停答疑口播再播首页问候。课件/答疑有浮层；答疑左侧可展开历史。看 8001 若旧 UI，先 `npm run build` 再 Ctrl+F5。  
 7. 可选：`/tts/preview` 听芊悦语速。  
 8. 中期优先 Todolist **B6**（录屏 + 一页纸）；大改看 [`docs/产品回正落地方案.md`](docs/产品回正落地方案.md)。
 

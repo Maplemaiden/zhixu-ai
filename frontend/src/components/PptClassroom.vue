@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { api } from "../api";
 import { prefetchLinesSerial, useSpeech } from "../composables/useSpeech";
 import { renderRichText } from "../utils/renderRichText";
+import { clipForSpeak } from "../utils/speakPlain";
 
 /** 课件设计稿尺寸（16:9），主舞台与缩略图按此等比缩放 */
 const SLIDE_W = 1280;
@@ -199,7 +200,6 @@ function setMode(m) {
   }
   autoPlay.value = false;
   clearAdvance();
-  narrateCurrent();
 }
 
 async function quickAsk(kind) {
@@ -265,7 +265,7 @@ async function sendAsk() {
     const ans = res.answer || res.text || "我这边暂时没有生成出回答，请换个问法，或进入知识点学习台。";
     fullAnswer.value = ans;
     captionExpanded.value = ans.length > 72;
-    say(String(ans).replace(/[#*`$]/g, " ").replace(/\s+/g, " ").slice(0, 360));
+    say(clipForSpeak(ans, 360));
   } catch (e) {
     if (mySeq !== askSeq) return;
     const fallback =
@@ -286,7 +286,6 @@ function bootDeck() {
   lastCaption.value = "";
   fullAnswer.value = "";
   captionExpanded.value = false;
-  // 先播本页：首句合成完立刻播，不坐等整页；开场句会进模块级缓存供换讲复用
   narrateCurrent();
   schedulePrefetchNextPage(0);
   scrollActiveThumb();

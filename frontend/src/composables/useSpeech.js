@@ -1,15 +1,7 @@
 import { ref } from "vue";
 import { api } from "../api";
 import { CLASSROOM_PAGE1_BY_CHAPTER, CLASSROOM_PAGE1_MAP } from "../data/classroomPage1Tts";
-
-function plainForTts(text) {
-  return String(text || "")
-    .replace(/\$\$[\s\S]+?\$\$/g, " ")
-    .replace(/\$[^$\n]+?\$/g, (m) => m.replace(/[$\\{}^_]/g, " "))
-    .replace(/[#*`>~]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
+import { plainForTts } from "../utils/speakPlain";
 
 function cacheKey(text) {
   return plainForTts(text) || String(text || "").trim();
@@ -156,7 +148,7 @@ export function prefetchPlain(text) {
 export function prefetchLines(lines) {
   void ensureDeskMap().then(() => {
     for (const line of lines || []) {
-      const t = String(line || "").trim();
+      const t = plainForTts(line) || String(line || "").trim();
       if (t) prefetchPlain(t);
     }
   });
@@ -267,7 +259,10 @@ export function useSpeech() {
 
   function speakLines(lines, { autoStart = true, startAt = 0, onDone = null } = {}) {
     stop();
-    const list = (lines || []).map((x) => String(x).trim()).filter(Boolean);
+    // 统一再洗一遍：答疑/解释等入口即使未先清洗，也不念页码备注和 Markdown 表
+    const list = (lines || [])
+      .map((x) => plainForTts(x) || String(x || "").trim())
+      .filter(Boolean);
     queue.value = list;
     onDoneCb = typeof onDone === "function" ? onDone : null;
     if (!list.length || !autoStart) return;

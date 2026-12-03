@@ -4,6 +4,7 @@ import { api } from "../api";
 import { useSpeech } from "../composables/useSpeech";
 import { findTopic, resolveTopicRef } from "../data/catalog";
 import { renderRichText } from "../utils/renderRichText";
+import { clipForSpeak } from "../utils/speakPlain";
 import SpiritAvatarClip from "./SpiritAvatarClip.vue";
 
 const props = defineProps({
@@ -25,7 +26,8 @@ const props = defineProps({
 
 const emit = defineEmits(["open-qa", "open-topic", "stop-external", "clip-ended", "toggle-play"]);
 
-const POS_KEY = "zhixu_spirit_dock_v4";
+const POS_KEY = "zhixu_spirit_dock_v5";
+const MIN_KEY = "zhixu_spirit_minimized_v1";
 const { speaking, paused, currentLine, stop, speakText } = useSpeech();
 
 /** 收起：9:16 竖窗（含花边） */
@@ -39,8 +41,10 @@ const PANEL_W = 360;
 const PANEL_H = 280;
 
 const expanded = ref(false);
-/** 最小化：只留头像球，停视频/口播 */
-const minimized = ref(false);
+/** 最小化：只留头像球，停视频/口播；触发口播/短片时才再打开 */
+const minimized = ref(
+  typeof localStorage !== "undefined" && localStorage.getItem(MIN_KEY) === "1"
+);
 const input = ref("");
 const loading = ref(false);
 const error = ref("");
@@ -109,20 +113,17 @@ function clampPos(x, y) {
 }
 
 function nudgeAwayFromChrome(x, y, w = DOCK_W, h = DOCK_H) {
-  let nx = x;
   let ny = y;
-  for (const sel of [".thumb-rail", ".ask-aside", ".m-bottom-nav"]) {
-    const el = document.querySelector(sel);
-    if (!el) continue;
-    const pr = el.getBoundingClientRect();
-    if (!pr.width || !pr.height) continue;
-    const overlapsX = nx + w > pr.left - 8 && nx < pr.right + 8;
-    const overlapsY = ny + h > pr.top - 8 && ny < pr.bottom + 8;
-    if (!overlapsX || !overlapsY) continue;
-    if (sel === ".m-bottom-nav") ny = Math.max(8, pr.top - h - 12);
-    else nx = Math.max(minX(), pr.left - w - 12);
+  const nav = document.querySelector(".m-bottom-nav");
+  if (nav) {
+    const pr = nav.getBoundingClientRect();
+    if (pr.width && pr.height) {
+      const overlapsX = x + w > pr.left - 8 && x < pr.right + 8;
+      const overlapsY = ny + h > pr.top - 8 && ny < pr.bottom + 8;
+      if (overlapsX && overlapsY) ny = Math.max(8, pr.top - h - 12);
+    }
   }
-  return clampToSize(nx, ny, w, h);
+  return clampToSize(x, ny, w, h);
 }
 
 function saveDock() {
@@ -134,11 +135,10 @@ function saveDock() {
 }
 
 function defaultDock() {
-  const thumb = document.querySelector(".thumb-rail");
-  const rightReserve = thumb ? thumb.getBoundingClientRect().width + DOCK_W + 28 : DOCK_W + 36;
+  const gap = 16;
   return clampToSize(
-    window.innerWidth - rightReserve,
-    window.innerHeight - DOCK_H - props.bottomPad - 24,
+    window.innerWidth - DOCK_W - gap,
+    window.innerHeight - DOCK_H - gap,
     DOCK_W,
     DOCK_H
   );
@@ -252,13 +252,29 @@ function onPointerUp(e) {
     return;
   }
 
-  // 小球 / 竖窗：单击展开面板
+  // 小球：单击只恢复竖窗，不自动播；竖窗单击才展开面板
+  if (minimized.value) {
+    dockPos.value = { ...pos.value };
+    saveDock();
+    setMinimized(false);
+    expanded.value = false;
+    nextTick(() => restoreIdle());
+    return;
+  }
   if (!expanded.value) {
     dockPos.value = { ...pos.value };
     saveDock();
-    minimized.value = false;
     expanded.value = true;
     nextTick(() => placeExpandedNearDock());
+  }
+}
+
+function setMinimized(on) {
+  minimized.value = !!on;
+  try {
+    localStorage.setItem(MIN_KEY, minimized.value ? "1" : "0");
+  } catch {
+    /* ignore */
   }
 }
 
@@ -266,7 +282,7 @@ function expandFromKeyboard() {
   if (expanded.value) return;
   dockPos.value = { ...pos.value };
   saveDock();
-  minimized.value = false;
+  setMinimized(false);
   expanded.value = true;
   nextTick(() => placeExpandedNearDock());
 }
@@ -285,17 +301,25 @@ function onDocPointerDown(e) {
 
 /** 收起为 9:16 竖窗（仍可显示形象） */
 function collapse() {
-  minimized.value = false;
+  setMinimized(false);
   expanded.value = false;
   nextTick(() => restoreIdle());
 }
 
-/** 最小化：头像小球，停视频与口播 */
+/** 最小化：头像小球，停视频与口播；之后只有触发才会再打开 */
 function minimize() {
   stopAll();
   clipRef.value?.pauseClip?.();
   expanded.value = false;
-  minimized.value = true;
+  setMinimized(true);
+  nextTick(() => restoreIdle());
+}
+
+/** 已最小化时，用户触发口播/短片才恢复竖窗（不自动展开对话面板） */
+function revealIfMinimized() {
+  if (!minimized.value) return;
+  setMinimized(false);
+  expanded.value = false;
   nextTick(() => restoreIdle());
 }
 
@@ -342,6 +366,8 @@ defineExpose({
   resumeClipInPlace,
   getClipRemainingMs,
   isLocalSpeaking,
+  revealIfMinimized,
+  isMinimized: () => minimized.value,
 });
 
 async function sendQuick() {
@@ -359,7 +385,7 @@ async function sendQuick() {
     const answer = res.answer || "这次没答上来，换个问法试试。";
     lastReply.value = answer;
     input.value = "";
-    speakText(String(answer).replace(/\s+/g, " ").slice(0, 320));
+    speakText(clipForSpeak(answer, 320));
   } catch (e) {
     error.value = e.message || String(e);
     lastReply.value = error.value;
@@ -381,37 +407,27 @@ function onClipEnded(payload) {
 
 function applyOpenState() {
   loadPos();
-  if (props.defaultExpanded) {
-    minimized.value = false;
-    expanded.value = true;
-    nextTick(() => placeExpandedNearDock());
-    return;
-  }
-  if (expanded.value) placeExpandedNearDock();
-  else restoreIdle();
+  // 默认永远是无字幕竖窗；功能栏/字幕只在用户点击后出现，切页不带回展开态
+  expanded.value = false;
+  nextTick(() => restoreIdle());
 }
 
 watch(
-  () => [props.visible, props.defaultExpanded, props.scene],
+  () => [props.visible, props.scene],
   ([v]) => {
-    if (!v) {
-      expanded.value = false;
-      minimized.value = false;
-      return;
-    }
+    expanded.value = false;
+    if (!v) return;
     nextTick(applyOpenState);
   }
 );
 
-/** 短片阶段：取消最小化并展开，让字幕露出来（已展开则不再重算位置，避免尺寸跳动） */
+/** 仅当已最小化、且用户触发了短片/口播时，才打开竖窗；其它情况不自动弹出 */
 watch(
-  () => props.clipPlaying,
-  (on) => {
-    if (!on || !props.visible) return;
-    const wasExpanded = expanded.value;
-    minimized.value = false;
-    expanded.value = true;
-    if (!wasExpanded) nextTick(() => placeExpandedNearDock());
+  () => [props.clipPlaying, props.externalSpeaking],
+  ([clipOn, speakOn]) => {
+    if (!props.visible) return;
+    if (!(clipOn || speakOn)) return;
+    revealIfMinimized();
   }
 );
 
@@ -438,10 +454,7 @@ onMounted(() => {
   document.addEventListener("keydown", onDocKeydown);
   document.addEventListener("pointerdown", onDocPointerDown, true);
   loadPos();
-  if (props.visible && props.defaultExpanded) {
-    expanded.value = true;
-    nextTick(() => placeExpandedNearDock());
-  }
+  if (props.visible) nextTick(applyOpenState);
   window.addEventListener("resize", onResize);
   window.addEventListener("pointermove", onPointerMove);
   window.addEventListener("pointerup", onPointerUp);
@@ -499,10 +512,10 @@ onUnmounted(() => {
     <div
       v-else
       :class="expanded ? 'spirit-panel' : 'spirit-dock'"
-      :title="expanded ? undefined : '拖动或点击展开'"
+      :title="expanded ? undefined : '拖动；点击展开功能栏和字幕'"
       :role="expanded ? undefined : 'button'"
       :tabindex="expanded ? undefined : 0"
-      :aria-label="expanded ? undefined : '展开知知对话'"
+      :aria-label="expanded ? undefined : '展开知知功能栏和字幕'"
       @keydown.enter.prevent="!expanded && expandFromKeyboard()"
       @keydown.space.prevent="!expanded && expandFromKeyboard()"
     >
@@ -530,8 +543,17 @@ onUnmounted(() => {
               <small>{{ statusLabel }}</small>
             </div>
             <div class="spirit-head-actions">
+              <button
+                class="icon-btn play-btn"
+                type="button"
+                :title="isSpeaking && !isPaused ? '暂停' : '从暂停处继续 / 播放'"
+                :aria-label="isSpeaking && !isPaused ? '停止' : '播放'"
+                @click.stop="togglePlay"
+              >
+                {{ isSpeaking && !isPaused ? "停止" : "播放" }}
+              </button>
               <button class="icon-btn" type="button" title="收起竖窗" aria-label="收起竖窗" @click.stop="collapse">○</button>
-              <button class="icon-btn" type="button" title="最小化" aria-label="最小化" @click.stop="minimize">–</button>
+              <button class="icon-btn" type="button" title="关闭" aria-label="关闭" @click.stop="minimize">×</button>
             </div>
           </div>
 
@@ -550,20 +572,11 @@ onUnmounted(() => {
             </button>
             <button class="btn ghost" type="button" @click.stop="openQa">答疑空间</button>
             <button class="btn ghost" type="button" @click.stop="goTopic">学习台</button>
-            <button
-              class="btn ghost"
-              type="button"
-              :title="isSpeaking && !isPaused ? '暂停' : '从暂停处继续 / 播放'"
-              @click.stop="togglePlay"
-            >
-              {{ isSpeaking && !isPaused ? "停止" : "播放" }}
-            </button>
           </div>
           <p v-if="error" class="err">{{ error }}</p>
         </div>
       </template>
       <template v-else>
-        <span class="spirit-tag">知知</span>
         <span v-if="(isSpeaking && !isPaused) || clipPlaying" class="spirit-pulse" />
       </template>
     </div>
@@ -806,6 +819,7 @@ onUnmounted(() => {
   display: inline-flex;
   gap: 6px;
   flex: none;
+  align-items: center;
 }
 .icon-btn {
   width: 28px;
@@ -818,6 +832,13 @@ onUnmounted(() => {
   line-height: 1;
   cursor: pointer;
   flex: none;
+}
+.icon-btn.play-btn {
+  width: auto;
+  min-width: 40px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 600;
 }
 .icon-btn:hover {
   background: #eef0ff;
