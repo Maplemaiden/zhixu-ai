@@ -5,17 +5,39 @@ import { chapters, collectRelatedLectures, readyTopics } from "../data/catalog";
 import { useAskSessions } from "../composables/useAskSessions";
 import { useSpeech } from "../composables/useSpeech";
 import { renderRichText } from "../utils/renderRichText";
-import { clipForSpeak } from "../utils/speakPlain";
+import { answerToSpeakLines } from "../utils/speakPlain";
+import { fileToAskImage, isAskImageFile, sanitizeMessagesForPersist } from "../utils/imageAsk";
 
 const props = defineProps({
   backendOk: { type: Boolean, default: true },
   seedQuestion: { type: String, default: "" },
+  seedImage: { type: String, default: "" },
   userId: { type: [String, Number], default: "" },
 });
 
 const emit = defineEmits(["back", "open-topic", "seed-consumed", "speech"]);
 
-const { speaking, paused, currentLine, stop, speakText, pause, resume } = useSpeech();
+const { speaking, paused, currentLine, stop, speakLines, pause, resume, unlockMediaPlayback } = useSpeech();
+
+const RELATED_FOLLOWUPS = {
+  lecture_ch1: ["六要素怎么对应到一个具体例子？", "广义决策和狭义决策差在哪？"],
+  lecture_ch2: ["期望值准则怎么选最优方案？", "决策树剪枝是在做什么？"],
+  lecture_ch3: ["五准则分别适合什么决策态度？", "后悔值是怎么从收益表算出来的？"],
+  lecture_ch4: ["效用并合在解决什么问题？", "目标准则体系怎么分层？"],
+  lecture_ch5: ["DEA 的相对有效性怎么理解？", "什么叫决策单元 DMU？"],
+  lecture_ch6: ["偏差变量 d⁺ / d⁻ 分别表示什么？", "加权目标规划和优先目标规划差在哪？"],
+  lecture_ch7: ["判断矩阵一致性 CR 怎么用？", "AHP 层次怎么搭？"],
+  lecture_ch8: ["无后效性是什么意思？", "怎么用转移矩阵做占有率预测？"],
+  lecture_ch9: ["加权和和 TOPSIS 怎么选？", "多属性决策为什么要先预处理？"],
+  lecture_ch10: ["离散事件仿真适合什么问题？", "九大部件里仿真时钟干什么？"],
+};
+
+function speakAnswer(text) {
+  unlockMediaPlayback();
+  const lines = answerToSpeakLines(text);
+  if (!lines.length) return;
+  speakLines(lines, { preferCloud: true });
+}
 const userIdRef = toRef(props, "userId");
 const {
   sessions,
@@ -28,21 +50,55 @@ const {
 } = useAskSessions(userIdRef);
 
 const input = ref("");
+const pendingImage = ref("");
+const imageError = ref("");
 const loading = ref(false);
 const error = ref("");
 const messages = ref([]);
 const logEl = ref(null);
 const inputEl = ref(null);
+const fileEl = ref(null);
 let askAbort = null;
 let askReqId = 0;
 let persistTimer = 0;
+let seedBusy = false;
 
 function schedulePersist() {
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
     persistTimer = 0;
-    upsertActive(messages.value);
+    upsertActive(sanitizeMessagesForPersist(messages.value));
   }, 180);
+}
+
+const canSend = computed(
+  () => props.backendOk && !loading.value && (!!input.value.trim() || !!pendingImage.value)
+);
+
+async function onPickImage(e) {
+  const file = e?.target?.files?.[0];
+  if (e?.target) e.target.value = "";
+  if (!file) return;
+  imageError.value = "";
+  if (!isAskImageFile(file)) {
+    imageError.value = "请选择 JPG / PNG / WebP / GIF";
+    return;
+  }
+  try {
+    const { dataUrl } = await fileToAskImage(file);
+    pendingImage.value = dataUrl;
+  } catch (err) {
+    imageError.value = err?.message || "图片处理失败";
+  }
+}
+
+function clearPendingImage() {
+  pendingImage.value = "";
+  imageError.value = "";
+}
+
+function openFilePicker() {
+  fileEl.value?.click?.();
 }
 
 function formatSessionTime(ts) {
@@ -110,6 +166,37 @@ const suggestionPages = [
 const pageIndex = ref(0);
 const rollPaused = ref(false);
 const visibleSuggestions = computed(() => suggestionPages[pageIndex.value]);
+/** 有对话后：按右侧相关讲次推定向追问，不再轮播通用问题 */
+const followSuggestions = computed(() => {
+  const topics = relatedTopics.value || [];
+  if (!topics.length) return [];
+  const out = [];
+  const seen = new Set();
+  const push = (q) => {
+    const t = String(q || "").trim();
+    if (!t || seen.has(t)) return;
+    seen.add(t);
+    out.push(t);
+  };
+  for (const topic of topics) {
+    for (const sec of topic.sections || []) {
+      const name = String(sec || "").replace(/^#+\s*/, "").trim();
+      if (name) push(`能再讲讲「${name}」吗？`);
+      if (out.length >= 3) return out;
+    }
+    for (const item of topic.outline || []) {
+      push(`「${item}」这一点能展开说说吗？`);
+      if (out.length >= 3) return out;
+    }
+    for (const q of RELATED_FOLLOWUPS[topic.topicId] || []) {
+      push(q);
+      if (out.length >= 3) return out;
+    }
+    if (topic.title) push(`${topic.title}里最容易混的点是什么？`);
+    if (out.length >= 3) return out;
+  }
+  return out.slice(0, 3);
+});
 let rollTimer = null;
 
 function nextSuggestionPage() {
@@ -209,7 +296,9 @@ function deleteHistory(id, e) {
 
 async function send() {
   const q = input.value.trim();
-  if (!q || loading.value || !props.backendOk) return;
+  const image = pendingImage.value || "";
+  if ((!q && !image) || loading.value || !props.backendOk) return;
+  unlockMediaPlayback();
   const myId = ++askReqId;
   const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
   askAbort = ctrl;
@@ -217,18 +306,28 @@ async function send() {
     .filter((m) => (m.role === "user" || m.role === "assistant") && m.topic !== "系统")
     .slice(-6)
     .map((m) => ({ role: m.role, text: m.text }));
+  const displayText = q || "请结合本课解读这张图。";
   loading.value = true;
   error.value = "";
-    messages.value.push({ role: "user", text: q });
+  imageError.value = "";
+  messages.value.push({
+    role: "user",
+    text: displayText,
+    image: image || "",
+    hadImage: !!image,
+  });
   input.value = "";
+  pendingImage.value = "";
   schedulePersist();
   await scrollBottom();
   let followReply = true;
   try {
-    const res = await api.ask(q, "course", {
+    const res = await api.ask(q || displayText, "course", {
       section: null,
       sectionLabel: "全课答疑",
       history,
+      imageBase64: image || null,
+      imageMime: image ? "image/jpeg" : null,
       signal: ctrl?.signal,
     });
     if (myId !== askReqId) return;
@@ -239,10 +338,10 @@ async function send() {
       text: answer,
       sources: res.sources || [],
       topic: "知知",
-      question: q,
+      question: displayText,
     });
     schedulePersist();
-    speakText(clipForSpeak(answer, 360));
+    speakAnswer(answer);
   } catch (e) {
     if (myId !== askReqId || e?.name === "AbortError") return;
     followReply = isNearBottom();
@@ -279,7 +378,7 @@ function onKeydown(e) {
 /** 口播某一条回答（替代原来底部的「口播上一条」） */
 function speakOne(m) {
   if (!m || m.role !== "assistant") return;
-  speakText(clipForSpeak(m.text, 360));
+  speakAnswer(m.text);
 }
 
 function openRelated(topicId) {
@@ -301,14 +400,22 @@ function stopSpeech() {
 }
 
 watch(
-  () => props.seedQuestion,
-  async (q) => {
+  () => [props.seedQuestion, props.seedImage],
+  async ([q, img]) => {
     const text = String(q || "").trim();
-    if (!text) return;
-    input.value = text;
-    emit("seed-consumed");
-    await nextTick();
-    await send();
+    const image = String(img || "").trim();
+    if (!text && !image) return;
+    if (seedBusy) return;
+    seedBusy = true;
+    try {
+      if (text) input.value = text;
+      if (image) pendingImage.value = image;
+      emit("seed-consumed");
+      await nextTick();
+      await send();
+    } finally {
+      seedBusy = false;
+    }
   },
   { immediate: true }
 );
@@ -468,6 +575,13 @@ defineExpose({ clearChat, stopSpeech, newChat });
                 title="口播这条回答"
                 @click="speakOne(m)"
               >♪</button>
+              <img
+                v-if="m.image"
+                class="bubble-image"
+                :src="m.image"
+                alt="提问附图"
+              />
+              <p v-else-if="m.hadImage && m.role === 'user'" class="bubble-image-fallback">（附图）</p>
               <div
                 class="bubble-text"
                 v-html="renderRichText(m.text, { math: m.role !== 'user' })"
@@ -486,9 +600,10 @@ defineExpose({ clearChat, stopSpeech, newChat });
         </div>
 
         <footer class="composer">
-          <div v-if="messages.length" class="suggest-row compact">
+          <div v-if="followSuggestions.length" class="suggest-row compact related-follow">
+            <span class="related-follow-label">结合右侧相关讲次</span>
             <button
-              v-for="s in visibleSuggestions.slice(0, 3)"
+              v-for="s in followSuggestions"
               :key="s"
               class="chip"
               type="button"
@@ -497,18 +612,40 @@ defineExpose({ clearChat, stopSpeech, newChat });
               {{ s }}
             </button>
           </div>
+          <div v-if="pendingImage" class="composer-attach">
+            <img :src="pendingImage" alt="待发送图片" />
+            <button class="attach-clear" type="button" aria-label="移除图片" @click="clearPendingImage">×</button>
+          </div>
+          <p v-if="imageError" class="composer-image-err">{{ imageError }}</p>
           <div class="composer-box">
+            <input
+              ref="fileEl"
+              class="sr-only"
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif"
+              @change="onPickImage"
+            />
+            <button
+              class="attach-btn"
+              type="button"
+              title="上传课件截图 / 手写题"
+              aria-label="上传图片"
+              :disabled="loading || !backendOk"
+              @click="openFilePicker"
+            >
+              图
+            </button>
             <textarea
               ref="inputEl"
               v-model="input"
               rows="2"
-              placeholder="输入问题，Enter 发送…"
+              placeholder="输入问题，或先贴图再问…"
               @keydown="onKeydown"
             />
             <button
               class="send-btn"
               type="button"
-              :disabled="loading || !backendOk || !input.trim()"
+              :disabled="!canSend"
               :aria-label="loading ? '生成中' : '发送'"
               @pointerdown="retainComposerFocus"
               @click="send"
@@ -850,6 +987,18 @@ defineExpose({ clearChat, stopSpeech, newChat });
   justify-content: flex-start;
   margin-bottom: 12px;
 }
+.related-follow {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.related-follow-label {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 700;
+  color: #8a90a8;
+  padding: 0 2px;
+}
 .chip {
   border: 1px solid #e6e7f2;
   background: #fff;
@@ -904,6 +1053,22 @@ defineExpose({ clearChat, stopSpeech, newChat });
   background: #ebe8ff;
   border-color: transparent;
   color: var(--ink);
+}
+.bubble-image {
+  display: block;
+  max-width: min(100%, 280px);
+  max-height: 180px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 12px;
+  margin: 0 0 10px;
+  background: #fff;
+}
+.bubble-image-fallback {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: #8a84b8;
 }
 .bubble-text {
   font-size: 15px;
@@ -964,9 +1129,44 @@ defineExpose({ clearChat, stopSpeech, newChat });
   border-top: 1px solid #eceef5;
   background: #fbfbff;
 }
+.composer-attach {
+  position: relative;
+  display: inline-flex;
+  margin: 0 0 10px;
+  padding: 6px;
+  border-radius: 12px;
+  background: #fff;
+  border: 1px solid #e2e4ef;
+}
+.composer-attach img {
+  display: block;
+  max-width: 140px;
+  max-height: 88px;
+  object-fit: contain;
+  border-radius: 8px;
+}
+.attach-clear {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(24, 28, 48, 0.72);
+  color: #fff;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.composer-image-err {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: #b42318;
+}
 .composer-box {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: auto 1fr auto;
   gap: 10px;
   align-items: end;
   padding: 12px;
@@ -977,6 +1177,38 @@ defineExpose({ clearChat, stopSpeech, newChat });
 .composer-box:focus-within {
   border-color: #c8c3f2;
   box-shadow: 0 0 0 3px rgba(102, 88, 223, 0.08);
+}
+.attach-btn {
+  width: 44px;
+  height: 44px;
+  border: 1px solid #e2e4ef;
+  border-radius: 14px;
+  background: #f5f6fb;
+  color: #5b6280;
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+  flex: none;
+}
+.attach-btn:hover:not(:disabled) {
+  background: #eef0ff;
+  color: #4f46a8;
+  border-color: #cfc8f5;
+}
+.attach-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 .composer textarea {
   width: 100%;
@@ -1283,12 +1515,14 @@ defineExpose({ clearChat, stopSpeech, newChat });
   .suggest-viewport { min-height: 0; }
   .suggest-row { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: stretch; gap: 6px; }
   .suggest-row .chip { min-height: 44px; padding: 6px; white-space: normal; }
-  .composer .suggest-row.compact { display: none; }
+  .composer .related-follow-label { width: 100%; }
+  .composer .related-follow .chip { font-size: 12px; }
   .bubble-row { gap: 6px; }
   .bubble { min-width: 0; max-width: calc(100% - 42px); padding: 10px; }
   .bubble-text :deep(.md-table-wrap), .bubble-text :deep(.katex-display) { max-width: 100%; overflow-x: auto; }
   .composer { padding: 6px 8px; }
-  .composer-box { grid-template-columns: minmax(0, 1fr) auto; gap: 6px; padding: 6px; }
+  .composer-box { grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; padding: 6px; }
+  .attach-btn { width: 40px; height: 40px; border-radius: 12px; }
   .composer textarea { min-width: 0; min-height: 44px; font-size: 16px; }
   .send-btn { min-width: 56px; min-height: 44px; }
 }

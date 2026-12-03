@@ -42,6 +42,7 @@ import { deckForChapter, hasLectureDeck } from "./data/lectureSlides";
 import { narrativeFor } from "./data/topicNarratives";
 import { renderRichText } from "./utils/renderRichText";
 import { clipForSpeak, readingBodyForSpeak, readingTitleForSpeak } from "./utils/speakPlain";
+import { fileToAskImage, isAskImageFile } from "./utils/imageAsk";
 
 const { user, ready: authReady, isLoggedIn, bootstrap, login, register, logout } = useAuth();
 
@@ -373,7 +374,7 @@ const activeClipVideoSrc = computed(() => {
   const id = activeClipId.value || greetingClipId();
   return getClip(id)?.video || `/avatar/${id}.webm`;
 });
-const activeClipPoster = computed(() => "/avatar/zhizhi-q-g01a-poster.png");
+const activeClipPoster = computed(() => "/avatar/idle/gen-reading.webp");
 
 const CASE_SECTION = 1;
 function topicHasComputeLab(topicId = activeTopicId.value) {
@@ -1458,26 +1459,56 @@ function go(v) {
 }
 
 const homeAsk = ref("");
+const homeAskImage = ref("");
+const homeAskImageErr = ref("");
+const homeAskFileEl = ref(null);
 const qaSeed = ref("");
+const qaSeedImage = ref("");
 const homeAskPresets = [
   "风险型和不确定型怎么区分？",
   "期望值准则怎么用？",
   "AHP 适合什么问题？",
 ];
 
-function openQaSpace(seed = "") {
+function openQaSpace(seed = "", image = "") {
   hardStopAllSpeech();
   askOpen.value = false;
   qaSeed.value = typeof seed === "string" ? seed.trim() : "";
+  qaSeedImage.value = typeof image === "string" ? image.trim() : "";
   view.value = "qa";
   playAvatarClip("G03");
 }
 
 function submitHomeAsk() {
   const q = homeAsk.value.trim();
-  if (!q) return;
+  const image = homeAskImage.value;
+  if (!q && !image) return;
   homeAsk.value = "";
-  openQaSpace(q);
+  homeAskImage.value = "";
+  homeAskImageErr.value = "";
+  openQaSpace(q, image);
+}
+
+async function onHomeAskImage(e) {
+  const file = e?.target?.files?.[0];
+  if (e?.target) e.target.value = "";
+  if (!file) return;
+  homeAskImageErr.value = "";
+  if (!isAskImageFile(file)) {
+    homeAskImageErr.value = "请选择 JPG / PNG / WebP / GIF";
+    return;
+  }
+  try {
+    const { dataUrl } = await fileToAskImage(file);
+    homeAskImage.value = dataUrl;
+  } catch (err) {
+    homeAskImageErr.value = err?.message || "图片处理失败";
+  }
+}
+
+function clearHomeAskImage() {
+  homeAskImage.value = "";
+  homeAskImageErr.value = "";
 }
 
 function onHomeAskKeydown(e) {
@@ -2254,10 +2285,11 @@ function runCoach(run) {
             ref="askSpaceRef"
             :backend-ok="backendOk"
             :seed-question="qaSeed"
+            :seed-image="qaSeedImage"
             :user-id="user?.id || user?.username || ''"
             @back="go('home')"
             @open-topic="(id) => openTopic(id)"
-            @seed-consumed="qaSeed = ''"
+            @seed-consumed="qaSeed = ''; qaSeedImage = ''"
             @speech="onQaSpeech"
           />
         </KeepAlive>
@@ -2315,19 +2347,41 @@ function runCoach(run) {
                 <h2>你好，想问知知什么？</h2>
               </div>
               <form class="home-ask-box" @submit.prevent="submitHomeAsk">
+                <div v-if="homeAskImage" class="home-ask-attach">
+                  <img :src="homeAskImage" alt="待发送图片" />
+                  <button class="home-ask-attach-clear" type="button" aria-label="移除图片" @click="clearHomeAskImage">×</button>
+                </div>
+                <p v-if="homeAskImageErr" class="home-ask-image-err">{{ homeAskImageErr }}</p>
                 <textarea
                   v-model="homeAsk"
                   rows="1"
-                  placeholder="给知知发送问题…"
+                  placeholder="给知知发送问题，也可贴课件截图…"
                   aria-label="输入问题"
                   @keydown="onHomeAskKeydown"
                 />
                 <div class="home-ask-bar">
                   <span class="home-ask-tag">全课答疑</span>
+                  <input
+                    ref="homeAskFileEl"
+                    class="sr-only"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif"
+                    @change="onHomeAskImage"
+                  />
+                  <button
+                    class="home-ask-attach-btn"
+                    type="button"
+                    title="上传图片"
+                    aria-label="上传图片"
+                    :disabled="!backendOk"
+                    @click="homeAskFileEl?.click()"
+                  >
+                    图
+                  </button>
                   <button
                     class="home-ask-send"
                     type="submit"
-                    :disabled="!homeAsk.trim() || !backendOk"
+                    :disabled="(!homeAsk.trim() && !homeAskImage) || !backendOk"
                     title="发送并进入答疑空间"
                   >
                     ↑
@@ -3425,6 +3479,72 @@ function runCoach(run) {
   justify-content: space-between;
   gap: 10px;
   margin-top: 10px;
+}
+.home-ask-attach {
+  position: relative;
+  display: inline-flex;
+  margin: 0 14px 8px;
+  padding: 6px;
+  border-radius: 12px;
+  background: #f5f6fb;
+  border: 1px solid #e6e7f2;
+}
+.home-ask-attach img {
+  display: block;
+  max-width: 120px;
+  max-height: 72px;
+  object-fit: contain;
+  border-radius: 8px;
+}
+.home-ask-attach-clear {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(24, 28, 48, 0.72);
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.home-ask-image-err {
+  margin: 0 14px 6px;
+  font-size: 12px;
+  color: #b42318;
+}
+.home-ask-attach-btn {
+  margin-left: auto;
+  width: 36px;
+  height: 36px;
+  border: 1px solid #e2e4ef;
+  border-radius: 12px;
+  background: #f5f6fb;
+  color: #5b6280;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.home-ask-attach-btn:hover:not(:disabled) {
+  background: #eef0ff;
+  color: #4f46a8;
+}
+.home-ask-attach-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 .home-ask-tag {
   display: inline-flex;

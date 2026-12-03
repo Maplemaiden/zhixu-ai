@@ -19,7 +19,7 @@ const props = defineProps({
   scene: { type: String, default: "" },
   /** Q 版竖版成片 */
   videoSrc: { type: String, default: "/avatar/zhizhi-q-g01a.webm" },
-  videoPoster: { type: String, default: "/avatar/zhizhi-q-g01a-poster.png" },
+  videoPoster: { type: String, default: "/avatar/idle/gen-reading.webp" },
   clipPlaying: { type: Boolean, default: false },
   clipMuted: { type: Boolean, default: false },
 });
@@ -502,7 +502,7 @@ onUnmounted(() => {
       @keydown.enter.prevent="expandFromKeyboard"
       @keydown.space.prevent="expandFromKeyboard"
     >
-      <img class="spirit-ball-face" :src="videoPoster" alt="" draggable="false" />
+      <img class="spirit-ball-face" src="/avatar/idle/gen-open.webp" alt="" draggable="false" />
     </div>
 
     <!--
@@ -528,7 +528,7 @@ onUnmounted(() => {
             :src="videoSrc"
             :poster="videoPoster"
             :playing="clipPlaying"
-            :speaking="isSpeaking && !isPaused"
+            :speaking="isSpeaking"
             :muted="clipMuted"
             @ended="onClipEnded"
           />

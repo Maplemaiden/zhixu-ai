@@ -3,6 +3,40 @@ import { api } from "../api";
 import { CLASSROOM_PAGE1_BY_CHAPTER, CLASSROOM_PAGE1_MAP } from "../data/classroomPage1Tts";
 import { plainForTts } from "../utils/speakPlain";
 
+let unlockAudioEl = null;
+let unlockAudioCtx = null;
+
+/** 用户手势里调用，避免答疑云 TTS 被浏览器自动播放拦截后掉到系统音 */
+export function unlockMediaPlayback() {
+  if (typeof window === "undefined") return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) {
+      if (!unlockAudioCtx) unlockAudioCtx = new AC();
+      if (unlockAudioCtx.state === "suspended") unlockAudioCtx.resume().catch(() => {});
+    }
+    if (!unlockAudioEl) {
+      unlockAudioEl = new Audio(
+        "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA="
+      );
+    }
+    unlockAudioEl.volume = 0.01;
+    unlockAudioEl.currentTime = 0;
+    const p = unlockAudioEl.play();
+    if (p?.then) {
+      p.then(() => {
+        try {
+          unlockAudioEl.pause();
+        } catch {
+          /* ignore */
+        }
+      }).catch(() => {});
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
 function cacheKey(text) {
   return plainForTts(text) || String(text || "").trim();
 }
@@ -196,6 +230,8 @@ export function useSpeech() {
   let audioEl = null;
   /** @type {null | (() => void)} */
   let onDoneCb = null;
+  /** 答疑等场景：云 TTS 失败时不要掉到浏览器系统音 */
+  let preferCloudOnly = false;
 
   function stopAudio() {
     if (!audioEl) return;
@@ -223,6 +259,7 @@ export function useSpeech() {
     queue.value = [];
     index.value = -1;
     onDoneCb = null;
+    preferCloudOnly = false;
   }
 
   function pause() {
@@ -252,27 +289,31 @@ export function useSpeech() {
 
   function prefetchAhead(fromIndex) {
     const list = queue.value;
-    for (let j = fromIndex; j < Math.min(list.length, fromIndex + 4); j += 1) {
+    // 答疑动态稿：只预取「下一句」，避免和首句抢同一路 TTS
+    const depth = preferCloudOnly ? 1 : 4;
+    for (let j = fromIndex; j < Math.min(list.length, fromIndex + depth); j += 1) {
       prefetchPlain(list[j]);
     }
   }
 
-  function speakLines(lines, { autoStart = true, startAt = 0, onDone = null } = {}) {
+  function speakLines(lines, { autoStart = true, startAt = 0, onDone = null, preferCloud = false } = {}) {
     stop();
+    unlockMediaPlayback();
     // 统一再洗一遍：答疑/解释等入口即使未先清洗，也不念页码备注和 Markdown 表
     const list = (lines || [])
       .map((x) => plainForTts(x) || String(x || "").trim())
       .filter(Boolean);
     queue.value = list;
+    preferCloudOnly = !!preferCloud;
     onDoneCb = typeof onDone === "function" ? onDone : null;
     if (!list.length || !autoStart) return;
     const start = Math.max(0, Math.min(Number(startAt) || 0, list.length - 1));
     const kick = () => {
-      prefetchAhead(start);
+      // 先开播当前句（playOne 会拉当前句音频）；下一句在 playFrom 里预取
       playFrom(start);
     };
-    // 第 1 页静态命中：立刻播，不等 desk_map
-    if (urlsForLine(list[start])) {
+    // 第 1 页静态命中 / 答疑动态稿：立刻播，不等整表 desk_map
+    if (urlsForLine(list[start]) || preferCloudOnly) {
       kick();
       void ensureDeskMap();
       return;
@@ -330,6 +371,11 @@ export function useSpeech() {
       await playUrlQueue(urls, i, my);
     } catch {
       if (my !== token) return;
+      if (preferCloudOnly) {
+        // 坚持知知音色：跳过本句，不改用浏览器音
+        playFrom(i + 1);
+        return;
+      }
       engine.value = "browser";
       playBrowser(plain, i, my);
     }
@@ -360,6 +406,11 @@ export function useSpeech() {
         const fallbackBrowser = () => {
           if (my !== token) {
             resolve();
+            return;
+          }
+          if (preferCloudOnly) {
+            u += 1;
+            next();
             return;
           }
           engine.value = "browser";
@@ -408,8 +459,8 @@ export function useSpeech() {
     window.speechSynthesis.speak(u);
   }
 
-  function speakText(text) {
-    speakLines([text]);
+  function speakText(text, opts = {}) {
+    speakLines([text], opts);
   }
 
   return {
@@ -426,5 +477,6 @@ export function useSpeech() {
     speakLines,
     speakText,
     prefetchLines,
+    unlockMediaPlayback,
   };
 }

@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-chat"
+    # 识图答疑（OpenAI 兼容多模态）；无图时仍用 deepseek_model
+    deepseek_vision_model: str = "deepseek-flash"
 
     # 阿里云百炼 · Qwen3-TTS（非成片口播）
     dashscope_api_key: str = ""

@@ -1,3 +1,6 @@
+import base64
+import re
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
@@ -12,6 +15,15 @@ from app.services.step_cards import (
 
 router = APIRouter(prefix="/teach", tags=["teach"])
 
+_DATA_URL_RE = re.compile(
+    r"^data:(image/(?:jpeg|jpg|png|webp|gif));base64,(.+)$",
+    re.IGNORECASE | re.DOTALL,
+)
+_DEFAULT_IMAGE_QUESTION = (
+    "请结合《决策理论与方法》课程，解读这张图里的内容（课件截图、手写题、表格均可），"
+    "说明关键概念与解题思路；看不清的地方请明确指出，不要编造数字。"
+)
+
 
 class ChatTurn(BaseModel):
     role: str
@@ -19,11 +31,39 @@ class ChatTurn(BaseModel):
 
 
 class AskBody(BaseModel):
-    question: str = Field(..., min_length=1, max_length=2000)
+    question: str = Field(default="", max_length=2000)
     method_id: str = "expected_value"
     section: int | None = Field(default=None, ge=0, le=3)
     section_label: str | None = None
     history: list[ChatTurn] = Field(default_factory=list)
+    # data URL 或纯 base64；配 image_mime 时可用纯 base64
+    image_base64: str | None = Field(default=None, max_length=7_000_000)
+    image_mime: str | None = Field(default=None, max_length=64)
+
+
+def _normalize_ask_image(raw: str | None, mime_hint: str | None) -> tuple[str, str] | None:
+    """返回 (mime, data_url)。无效则 None。"""
+    s = (raw or "").strip()
+    if not s:
+        return None
+    m = _DATA_URL_RE.match(s)
+    if m:
+        mime = m.group(1).lower().replace("image/jpg", "image/jpeg")
+        b64 = re.sub(r"\s+", "", m.group(2))
+    else:
+        mime = (mime_hint or "image/jpeg").strip().lower().replace("image/jpg", "image/jpeg")
+        if mime not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
+            raise HTTPException(status_code=400, detail="仅支持 JPEG / PNG / WebP / GIF")
+        b64 = re.sub(r"\s+", "", s)
+    try:
+        raw_bytes = base64.b64decode(b64, validate=False)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail="图片编码无效") from e
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="图片为空")
+    if len(raw_bytes) > 4 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="图片过大，请压缩到 4MB 以内")
+    return mime, f"data:{mime};base64,{b64}"
 
 
 class ClassifyBody(BaseModel):
@@ -63,6 +103,8 @@ def _build_system(card: dict | None, section: int | None, section_label: str | N
         "若学生说「这一步 / 这里 / 刚才」，默认指当前学习段对应内容，结合步骤卡解释。",
         "资料检索不足时：先用步骤卡能回答的部分（符号表、标准步骤、公式），再说明缺哪段教材细节；不要整段空拒。",
         "不要编造课程资料中没有的数值；回答末尾列出引用的来源文件名。",
+        "若学生附带图片：先读图中的文字、表格与结构，再结合课程资料讲解；"
+        "看不清或被裁切的内容要说明，禁止脑补数字；决策现场相关数字仍只信程序结果摘要。",
     ]
     if label in ("决策现场", "实验台"):
         parts.append(
@@ -89,8 +131,11 @@ def _build_system(card: dict | None, section: int | None, section_label: str | N
 @router.post("/ask")
 def ask(body: AskBody):
     question = (body.question or "").strip()
-    if not question:
-        raise HTTPException(status_code=400, detail="问题不能为空")
+    image = _normalize_ask_image(body.image_base64, body.image_mime)
+    if not question and not image:
+        raise HTTPException(status_code=400, detail="请输入问题或上传一张图片")
+    if not question and image:
+        question = _DEFAULT_IMAGE_QUESTION
     method_id = (body.method_id or "").strip()
     # 空或 course：全课答疑，不挂某一讲的步骤卡
     card = None if method_id in ("", "course") else get_step_card(method_id)
@@ -101,6 +146,8 @@ def ask(body: AskBody):
             recent_user = turn.text.strip()[:120]
             break
     query = question
+    if image and (not body.question or not body.question.strip()):
+        query = f"{question} 课件 截图 决策表 公式"
     if len(question) <= 12 and recent_user:
         query = f"{recent_user} {question}"
     if card and card.get("title"):
@@ -110,7 +157,7 @@ def ask(body: AskBody):
         f"来源：{h['source']}\n标题：{h['title']}\n{h['text'][:1200]}" for h in hits
     ) or "（未检索到足够课程片段；请优先依据步骤卡作答）"
 
-    msgs: list[dict[str, str]] = [
+    msgs: list[dict] = [
         {"role": "system", "content": _build_system(card, body.section, body.section_label)},
     ]
     for turn in (body.history or [])[-6:]:
@@ -118,12 +165,23 @@ def ask(body: AskBody):
         txt = (turn.text or "").strip()
         if role and txt:
             msgs.append({"role": role, "content": txt[:600]})
-    msgs.append(
-        {
-            "role": "user",
-            "content": f"课程资料：\n{context}\n\n学生问题：{question}",
-        }
-    )
+    text_block = f"课程资料：\n{context}\n\n学生问题：{question}"
+    if image:
+        _mime, data_url = image
+        msgs.append(
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": text_block},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": data_url, "detail": "high"},
+                    },
+                ],
+            }
+        )
+    else:
+        msgs.append({"role": "user", "content": text_block})
 
     answer = llm.chat(msgs)
 

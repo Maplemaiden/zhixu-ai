@@ -143,3 +143,24 @@ export function clipForSpeak(text, maxLen = 360) {
   if (!s) return "";
   return s.length <= maxLen ? s : s.slice(0, maxLen).trim();
 }
+
+/**
+ * 答疑长回答 → 多句口播（走百炼知知音色；单句过长会难合成/易掉到浏览器音）。
+ */
+export function answerToSpeakLines(text, { maxLines = 5, maxChars = 720 } = {}) {
+  const plain = plainForTts(text);
+  if (!plain) return [];
+  const parts = plain.match(/[^。！？!?]+[。！？!?]?/g) || [plain];
+  const lines = [];
+  let total = 0;
+  for (const raw of parts) {
+    let s = String(raw || "").trim();
+    if (!s) continue;
+    if (s.length > 280) s = s.slice(0, 280).trim();
+    if (total + s.length > maxChars && lines.length) break;
+    lines.push(s);
+    total += s.length;
+    if (lines.length >= maxLines) break;
+  }
+  return lines.length ? lines : [clipForSpeak(plain, 280)].filter(Boolean);
+}

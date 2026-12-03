@@ -12,10 +12,15 @@ function makeId() {
 }
 
 function titleFromMessages(messages) {
-  const firstUser = (messages || []).find((m) => m.role === "user" && String(m.text || "").trim());
+  const firstUser = (messages || []).find(
+    (m) => m.role === "user" && (String(m.text || "").trim() || m.image || m.hadImage)
+  );
+  if (!firstUser) return "新对话";
   const raw = String(firstUser?.text || "").replace(/\s+/g, " ").trim();
-  if (!raw) return "新对话";
-  return raw.length > 28 ? `${raw.slice(0, 28)}…` : raw;
+  if (!raw) return firstUser.image || firstUser.hadImage ? "图片提问" : "新对话";
+  const prefix = firstUser.image || firstUser.hadImage ? "图·" : "";
+  const body = raw.length > 26 ? `${raw.slice(0, 26)}…` : raw;
+  return `${prefix}${body}`;
 }
 
 function loadRaw(uid) {

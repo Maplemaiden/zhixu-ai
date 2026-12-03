@@ -113,6 +113,8 @@ export const api = {
         section: extra.section ?? null,
         section_label: extra.sectionLabel ?? null,
         history: extra.history ?? [],
+        image_base64: extra.imageBase64 || extra.image || null,
+        image_mime: extra.imageMime || null,
       }),
     }),
   classify: (question) =>
