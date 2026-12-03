@@ -48,9 +48,9 @@ const features = [
         <figure class="hero-art">
           <div class="hero-portrait">
             <img
-              src="/avatar/zhizhi-fullbody.png"
+              src="/avatar/zhizhi-fullbody.png?v=2"
               width="1080"
-              height="1764"
+              height="1548"
               alt="知知全身像，决策理论学习搭子"
             />
           </div>
@@ -299,7 +299,7 @@ const features = [
   box-shadow: 0 18px 45px rgba(32, 36, 58, 0.07);
 }
 .hero-portrait {
-  /* 竖版全身像画框：略收顶底空白，完整露出头到脚 */
+  /* 竖版全身像：铺满画框，不露出原片顶黑边和底下水印 */
   aspect-ratio: 9 / 14;
   background: linear-gradient(180deg, #e8d7f4 0%, #dcc8ef 100%);
   overflow: hidden;
@@ -308,8 +308,8 @@ const features = [
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: contain;
-  object-position: center bottom;
+  object-fit: cover;
+  object-position: center 46%;
 }
 .hero-art figcaption {
   display: flex;

@@ -69,6 +69,9 @@ let deskMapLoaded = false;
 
 for (const [text, src] of Object.entries(CLASSROOM_SHARED_OPENINGS)) {
   readyUrls.set(text, [src]);
+  // 兼容清洗后的 key，避免第 1 页静态 wav 对不上后突然改走云端另一条音
+  const cleaned = plainForTts(text);
+  if (cleaned && cleaned !== text) readyUrls.set(cleaned, [src]);
 }
 
 function rememberUrls(key, urls) {
@@ -105,11 +108,12 @@ function warmUrls(urls) {
 }
 
 function urlsForLine(text) {
+  const raw = String(text || "").trim();
   const key = cacheKey(text);
-  if (!key) return null;
-  const local = CLASSROOM_PAGE1_MAP[key];
+  if (!key && !raw) return null;
+  const local = CLASSROOM_PAGE1_MAP[key] || CLASSROOM_PAGE1_MAP[raw];
   if (local) return [local];
-  const hit = readyUrls.get(key);
+  const hit = readyUrls.get(key) || readyUrls.get(raw);
   return hit?.length ? hit : null;
 }
 
@@ -395,6 +399,8 @@ export function useSpeech() {
           return;
         }
         stopAudio();
+        // 开播云音频前清掉系统朗读，避免两路叠音听起来「像加了什么」
+        if (supported) window.speechSynthesis.cancel();
         const src = urls[u];
         const warmed = warmAudio.get(src);
         const el = warmed || new Audio(src);

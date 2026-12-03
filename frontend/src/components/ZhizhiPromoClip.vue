@@ -139,7 +139,16 @@ defineExpose({ stopClip, replay: tryPlay });
   filter: drop-shadow(0 10px 18px rgba(32, 36, 58, 0.12));
 }
 .is-home .zhizhi-video {
-  object-position: center 22%;
+  /* 整段画面上移，裁掉片源顶黑边和头发上方那条浅紫 */
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -22%;
+  width: 100%;
+  height: 132%;
+  object-fit: cover;
+  object-position: center 18%;
+  transform: none;
 }
 .zhizhi-caption {
   margin: 6px 0 0;

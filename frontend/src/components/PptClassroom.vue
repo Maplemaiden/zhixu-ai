@@ -84,7 +84,8 @@ function say(text) {
     .map((x) => x.trim())
     .filter(Boolean);
   if (!lines.length) return;
-  speakLines(lines);
+  // 课件坚持知知云音色，失败也不掉系统音（避免中途突然换声）
+  speakLines(lines, { preferCloud: true });
 }
 
 function narrateCurrent() {
@@ -93,7 +94,7 @@ function narrateCurrent() {
   const lines = lectureLines(slide.value, current.value);
   if (!lines.length) return;
   // 按句口播：首句先返回先播，勿拼成整页一块请求
-  speakLines(lines);
+  speakLines(lines, { preferCloud: true });
 }
 
 /** 进当前页后：串行按句预取下一页（低优先级，不堵本页首句；不整页并行） */

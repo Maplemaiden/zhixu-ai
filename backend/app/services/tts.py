@@ -33,6 +33,7 @@ def available() -> bool:
 
 
 # 与 frontend/src/utils/speakPlain.js 对齐：页码备注、表格、块公式不直念
+# 注意：不要写 (?i)\bP.?\d+ —— 会误删口播里的 p10、p20 等概率符号
 _PAGE_REF_RE = (
     r"[（(]\s*PPT\b[^）)]*[）)]"
     r"|PPT\s*第\s*[\d\-–—~\s到至、,，]+页"
@@ -42,7 +43,7 @@ _PAGE_REF_RE = (
     r"|见第\s*\d+\s*页"
     r"|对应教材页码[：:]\s*[PＰ\d、,，\s]+"
     r"|页码\s*[·•]?\s*\d+[·•]?(?:\s*[–\-—至到]\s*[·•]?\s*\d+[·•]?)?"
-    r"|\bP\.?\s*\d+\b"
+    r"|(?<![A-Za-z0-9])P\.?\d{3,4}(?!\d)"
 )
 _OUTLINE_NUM_RE = r"^\s*\d+(?:\.\d+)+\s+"
 _HR_RE = r"^\s*-{3,}\s*$"
@@ -97,7 +98,8 @@ def _replace_markdown_tables(text: str) -> str:
 def _strip_page_refs(text: str) -> str:
     import re
 
-    return re.sub(_PAGE_REF_RE, " ", str(text or ""), flags=re.IGNORECASE)
+    # 不用 IGNORECASE：否则大写页码规则会误伤小写概率符号 p10
+    return re.sub(_PAGE_REF_RE, " ", str(text or ""))
 
 
 def _strip_inline_math(expr: str) -> str:
@@ -145,8 +147,9 @@ def _plain_text(text: str) -> str:
     s = re.sub(r"\s+", " ", s).strip()
     s = re.sub(r"\s+([。；;，,、])", r"\1", s)
     s = re.sub(r"([。；;])(?:\s*\1)+", r"\1", s)
-    s = re.sub(r"^[，、；;。.\s]+", "", s)
-    s = re.sub(r"[，、；;\s]+$", "", s)
+    # 只清首尾空白/英文句点；保留中文逗号句号，避免和预合成缓存对不上
+    s = re.sub(r"^[.\s]+", "", s)
+    s = re.sub(r"[.\s]+$", "", s)
     return s
 
 
