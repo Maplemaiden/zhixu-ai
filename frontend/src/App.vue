@@ -773,6 +773,18 @@ const caseAskPreset = computed(() => {
 
 const askSuggestions = computed(() => {
   const base = [hint.value.askDemo, hint.value.askSymbols, "风险型决策和不确定型决策有什么区别？"];
+  if (
+    section.value === quizSectionIndex.value &&
+    currentQuiz.value?.type === "choice" &&
+    !quizDone.value &&
+    quizChecked.value &&
+    quizFeedback.value
+  ) {
+    if (!quizFeedback.value.correct) {
+      return ["这道题为什么会错？", "正确选项为什么对？", "我选的那项错在哪里？"];
+    }
+    return ["请再讲一遍这道题的依据。", "这道题最容易和哪个概念搞混？", hint.value.askSymbols];
+  }
   if (section.value === quizSectionIndex.value && caseAskPreset.value) {
     return [caseAskPreset.value, ...base.filter((q) => q !== caseAskPreset.value)];
   }
@@ -1109,6 +1121,16 @@ function softStopSpiritPlayback() {
     return;
   }
 
+  // 浮层侧栏自己问出来的口播（与 App 学习台 TTS 是两路实例）
+  if (spiritFloatRef.value?.isLocalSpeaking?.()) {
+    job.type = "spirit-local";
+    job.phase = "spirit-local";
+    job.interrupted = true;
+    resumeJob.value = job;
+    spiritFloatRef.value.pauseLocalSpeech?.();
+    return;
+  }
+
   if (qaSpeaking.value && !qaPaused.value) {
     job.phase = "qa";
     job.interrupted = true;
@@ -1150,9 +1172,19 @@ function resumeSpiritPlayback() {
     return true;
   }
 
+  // 浮层本地口播从暂停点续播
+  if (spiritFloatRef.value?.isLocalPaused?.()) {
+    if (resumeJob.value) resumeJob.value.interrupted = false;
+    return !!spiritFloatRef.value.resumeLocalSpeech?.();
+  }
+
   // 兼容：没有原生暂停态时，按任务重开（短片从头 / 句从当前句）
   const job = resumeJob.value;
   if (!job?.interrupted) return false;
+  if (job.phase === "spirit-local") {
+    job.interrupted = false;
+    return !!spiritFloatRef.value?.resumeLocalSpeech?.();
+  }
   job.interrupted = false;
 
   if (job.phase === "clip" && job.clipId) {
@@ -1220,7 +1252,12 @@ function toggleSpiritPlayback() {
     softStopSpiritPlayback();
     return;
   }
-  if (clipPaused.value || paused.value || resumeJob.value?.interrupted) {
+  if (
+    clipPaused.value ||
+    paused.value ||
+    !!spiritFloatRef.value?.isLocalPaused?.() ||
+    resumeJob.value?.interrupted
+  ) {
     if (resumeSpiritPlayback()) return;
   }
   playDefaultForView();
@@ -1917,6 +1954,51 @@ function onLabSpeak(payload) {
   if (list.length) speakLines(list);
 }
 
+function formatQuizOptions(options) {
+  if (!options || typeof options !== "object") return "";
+  return Object.keys(options)
+    .sort()
+    .map((key) => `${key}. ${options[key]}`)
+    .join("\n");
+}
+
+/** 做题页追问时附上当前题，聊天记录里仍只显示学生原话。未交卷不泄露答案。 */
+function quizAskContext() {
+  if (section.value !== quizSectionIndex.value || quizDone.value) return "";
+  const item = currentQuiz.value;
+  if (!item || item.type !== "choice" || !item.question) return "";
+  const lines = ["【当前小测】", `题干：${item.question}`];
+  const opts = formatQuizOptions(item.options);
+  if (opts) lines.push("选项：", opts);
+  if (!quizChecked.value || !quizFeedback.value) {
+    lines.push("学生尚未提交。可以讲题意，不要直接说出正确选项。");
+    return lines.join("\n");
+  }
+  const choice = quizChoice.value;
+  const chosenText = choice ? `${choice}. ${item.options?.[choice] ?? ""}` : "（未记录）";
+  const right = quizFeedback.value.answer;
+  const rightText = right ? `${right}. ${item.options?.[right] ?? ""}` : "（未知）";
+  lines.push(`学生选择：${chosenText}`);
+  lines.push(quizFeedback.value.correct ? "判定：正确" : "判定：不正确");
+  lines.push(`正确选项：${rightText}`);
+  const reason = String(quizFeedback.value.reason || "").trim();
+  if (reason) lines.push(`教材错因：${reason}`);
+  lines.push(
+    "若学生是在问这道题、错因或某个选项，必须依据以上事实讲解，不要说没看到题目或作答，也不要改写选项与对错。若学生问的是别的概念，按问题本身回答即可。"
+  );
+  return lines.join("\n");
+}
+
+function withQuizContext(q) {
+  const context = quizAskContext();
+  if (!context) return q;
+  const sep = "\n\n";
+  const room = 2000 - q.length - sep.length;
+  if (room < 80) return q;
+  const clipped = context.length > room ? context.slice(0, room) : context;
+  return `${q}${sep}${clipped}`;
+}
+
 async function doAsk() {
   const q = question.value.trim();
   if (!q || askLoading.value || !backendOk.value) return;
@@ -1929,7 +2011,7 @@ async function doAsk() {
   pushTopicChat(topicAtAsk, { role: "user", text: q });
   question.value = "";
   try {
-    const res = await api.ask(q, methodId.value, {
+    const res = await api.ask(withQuizContext(q), methodId.value, {
       section: section.value,
       sectionLabel: lessonParts.value[section.value],
       history,
@@ -2088,8 +2170,14 @@ function openWrongReteach(w) {
 }
 
 function sectionAskPreset() {
-  if (section.value === quizSectionIndex.value && currentQuiz.value) {
-    return `请按教材步骤讲这道题：${currentQuiz.value.question}`;
+  if (section.value === quizSectionIndex.value && currentQuiz.value && !quizDone.value) {
+    if (quizChecked.value && quizFeedback.value && !quizFeedback.value.correct) {
+      return "这道题为什么会错？请对照我的选项和正确选项说明。";
+    }
+    if (quizChecked.value && quizFeedback.value?.correct) {
+      return "请按教材步骤再讲一遍这道题为什么这样选。";
+    }
+    return `这道题在考什么？先不要公布答案。题干：${currentQuiz.value.question}`;
   }
   if (
     (section.value === CASE_SECTION || section.value === labSectionIndex.value) &&

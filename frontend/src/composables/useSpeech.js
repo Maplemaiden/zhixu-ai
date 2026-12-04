@@ -1,5 +1,6 @@
 import { ref } from "vue";
 import { api } from "../api";
+import { CLASSROOM_CH1_MAP } from "../data/classroomCh1Tts";
 import { CLASSROOM_PAGE1_BY_CHAPTER, CLASSROOM_PAGE1_MAP } from "../data/classroomPage1Tts";
 import { plainForTts } from "../utils/speakPlain";
 
@@ -57,29 +58,72 @@ function resolveAudioUrl(url) {
  */
 export const CLASSROOM_SHARED_OPENINGS = CLASSROOM_PAGE1_MAP;
 
+/** 第一讲全页口播（录屏用）；重建：scripts/pregen_tts_classroom_ch1.py */
+export const CLASSROOM_CH1_STATIC = CLASSROOM_CH1_MAP;
+
 /** @type {Map<string, string[]>} */
 const readyUrls = new Map();
-/** @type {Map<string, Promise<string[] | null>>} */
+/** @type {Map<string, { promise: Promise<string[] | null>, abort: () => void, kind: "play" | "prefetch" }>} */
 const inflightFetches = new Map();
 /** @type {Map<string, HTMLAudioElement>} */
 const warmAudio = new Map();
 
+function isAbortError(err) {
+  const name = err?.name || "";
+  const msg = String(err?.message || err || "");
+  return name === "AbortError" || /abort|cancel|superseded|tts-cancelled/i.test(msg);
+}
+
+/**
+ * 取消正在跑的 TTS 合成。keepKeys 里的句子（通常是当前页首句）继续。
+ * 课件快速切页时把旧页/预取让出来，先加载当前页。
+ */
+export function abortBackgroundTts(keepKeys = []) {
+  const keep = new Set(
+    (Array.isArray(keepKeys) ? keepKeys : [keepKeys]).map((t) => cacheKey(t)).filter(Boolean)
+  );
+  for (const [key, job] of [...inflightFetches.entries()]) {
+    if (keep.has(key)) continue;
+    // 先摘掉 map，避免后续 play 复用「已取消 → null」的 promise，导致整页无声
+    inflightFetches.delete(key);
+    try {
+      job.abort();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 let deskMapPromise = null;
 let deskMapLoaded = false;
 
-for (const [text, src] of Object.entries(CLASSROOM_SHARED_OPENINGS)) {
-  readyUrls.set(text, [src]);
-  // 兼容清洗后的 key，避免第 1 页静态 wav 对不上后突然改走云端另一条音
-  const cleaned = plainForTts(text);
-  if (cleaned && cleaned !== text) readyUrls.set(cleaned, [src]);
+function registerStaticClassroomMap(mapping) {
+  for (const [text, src] of Object.entries(mapping || {})) {
+    if (!text || !src) continue;
+    readyUrls.set(text, [src]);
+    // 兼容清洗后的 key，避免静态 wav 对不上后突然改走云端另一条音
+    const cleaned = plainForTts(text);
+    if (cleaned && cleaned !== text) readyUrls.set(cleaned, [src]);
+  }
+}
+
+registerStaticClassroomMap(CLASSROOM_SHARED_OPENINGS);
+registerStaticClassroomMap(CLASSROOM_CH1_STATIC);
+
+function isStaticClassroomKey(key) {
+  if (!key) return false;
+  if (CLASSROOM_PAGE1_MAP[key] || CLASSROOM_CH1_MAP[key]) return true;
+  const cleaned = plainForTts(key);
+  return !!(cleaned && (CLASSROOM_PAGE1_MAP[cleaned] || CLASSROOM_CH1_MAP[cleaned]));
 }
 
 function rememberUrls(key, urls) {
   if (!key || !urls?.length) return;
   readyUrls.set(key, urls);
-  if (readyUrls.size > 120) {
+  // 第一讲全页静态约 150 句，缓存上限要盖住；勿逐出静态课件口播
+  if (readyUrls.size > 400) {
     for (const k of readyUrls.keys()) {
-      if (CLASSROOM_PAGE1_MAP[k]) continue;
+      if (isStaticClassroomKey(k)) continue;
       readyUrls.delete(k);
       break;
     }
@@ -143,7 +187,7 @@ export function ensureDeskMap() {
   return deskMapPromise;
 }
 
-async function fetchCloudUrls(text) {
+async function fetchCloudUrls(text, { kind = "prefetch", signal, force = false } = {}) {
   const key = cacheKey(text);
   if (!key) return null;
   const ready = urlsForLine(key);
@@ -152,23 +196,58 @@ async function fetchCloudUrls(text) {
     return ready;
   }
   const pending = inflightFetches.get(key);
-  if (pending) return pending;
-  const p = api
-    .ttsSpeak(key)
-    .then((res) => {
-      const raw = res.audio_urls?.length ? res.audio_urls : res.audio_url ? [res.audio_url] : [];
-      const urls = raw.map(resolveAudioUrl).filter(Boolean);
-      if (!urls.length) return null;
-      rememberUrls(key, urls);
-      warmUrls(urls);
-      return urls;
-    })
-    .catch(() => null)
-    .finally(() => {
-      inflightFetches.delete(key);
-    });
-  inflightFetches.set(key, p);
-  return p;
+  // interrupt / force：不复用旧 inflight（可能是已取消的 null）
+  if (pending && !force && kind !== "interrupt") {
+    return pending.promise;
+  }
+  if (pending && (force || kind === "interrupt")) {
+    inflightFetches.delete(key);
+    try {
+      pending.abort();
+    } catch {
+      /* ignore */
+    }
+  }
+  const ac = new AbortController();
+  const onOuterAbort = () => {
+    try {
+      ac.abort();
+    } catch {
+      /* ignore */
+    }
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onOuterAbort();
+    } else {
+      signal.addEventListener("abort", onOuterAbort, { once: true });
+    }
+  }
+  const priority = kind === "interrupt" ? "interrupt" : kind === "play" ? "play" : "prefetch";
+  const job = {
+    kind,
+    abort: onOuterAbort,
+    promise: api
+      .ttsSpeak(key, { signal: ac.signal, priority })
+      .then((res) => {
+        const raw = res.audio_urls?.length ? res.audio_urls : res.audio_url ? [res.audio_url] : [];
+        const urls = raw.map(resolveAudioUrl).filter(Boolean);
+        if (!urls.length) return null;
+        rememberUrls(key, urls);
+        warmUrls(urls);
+        return urls;
+      })
+      .catch((err) => {
+        if (isAbortError(err)) return null;
+        return null;
+      })
+      .finally(() => {
+        if (signal) signal.removeEventListener("abort", onOuterAbort);
+        if (inflightFetches.get(key) === job) inflightFetches.delete(key);
+      }),
+  };
+  inflightFetches.set(key, job);
+  return job.promise;
 }
 
 /** 后台预取一句；有静态/内存命中则只预热 Audio */
@@ -192,10 +271,11 @@ export function prefetchLines(lines) {
   });
 }
 
-/** 下一页按句串行预取；可取消；不阻塞当前播放 */
+/** 下一页按句串行预取；可取消（含正在打的这一句）；不阻塞当前播放 */
 export function prefetchLinesSerial(lines) {
   const list = (lines || []).map((x) => String(x).trim()).filter(Boolean);
   let cancelled = false;
+  const ac = new AbortController();
   void (async () => {
     await ensureDeskMap();
     for (const line of list) {
@@ -204,11 +284,16 @@ export function prefetchLinesSerial(lines) {
         warmUrls(urlsForLine(line));
         continue;
       }
-      await fetchCloudUrls(line);
+      await fetchCloudUrls(line, { kind: "prefetch", signal: ac.signal });
     }
   })();
   return () => {
     cancelled = true;
+    try {
+      ac.abort();
+    } catch {
+      /* ignore */
+    }
   };
 }
 
@@ -236,6 +321,8 @@ export function useSpeech() {
   let onDoneCb = null;
   /** 答疑等场景：云 TTS 失败时不要掉到浏览器系统音 */
   let preferCloudOnly = false;
+  /** 本轮 speakLines 的第一句用 interrupt，后续句用 play（不 bump） */
+  let needInterrupt = false;
 
   function stopAudio() {
     if (!audioEl) return;
@@ -254,7 +341,7 @@ export function useSpeech() {
     audioEl = null;
   }
 
-  function stop() {
+  function stop(opts = {}) {
     token += 1;
     stopAudio();
     if (supported) window.speechSynthesis.cancel();
@@ -264,6 +351,8 @@ export function useSpeech() {
     index.value = -1;
     onDoneCb = null;
     preferCloudOnly = false;
+    needInterrupt = false;
+    if (opts.abortTts !== false) abortBackgroundTts(opts.keepTtsKeys || []);
   }
 
   function pause() {
@@ -301,19 +390,20 @@ export function useSpeech() {
   }
 
   function speakLines(lines, { autoStart = true, startAt = 0, onDone = null, preferCloud = false } = {}) {
-    stop();
-    unlockMediaPlayback();
     // 统一再洗一遍：答疑/解释等入口即使未先清洗，也不念页码备注和 Markdown 表
     const list = (lines || [])
       .map((x) => plainForTts(x) || String(x || "").trim())
       .filter(Boolean);
+    const start = Math.max(0, Math.min(Number(startAt) || 0, list.length - 1));
+    // 切页后必须全新拉首句，勿 keep 旧 inflight
+    stop({ keepTtsKeys: [] });
+    unlockMediaPlayback();
     queue.value = list;
     preferCloudOnly = !!preferCloud;
+    needInterrupt = true;
     onDoneCb = typeof onDone === "function" ? onDone : null;
     if (!list.length || !autoStart) return;
-    const start = Math.max(0, Math.min(Number(startAt) || 0, list.length - 1));
     const kick = () => {
-      // 先开播当前句（playOne 会拉当前句音频）；下一句在 playFrom 里预取
       playFrom(start);
     };
     // 第 1 页静态命中 / 答疑动态稿：立刻播，不等整表 desk_map
@@ -354,7 +444,6 @@ export function useSpeech() {
     paused.value = false;
 
     const plain = cacheKey(currentLine.value) || currentLine.value;
-    prefetchAhead(i + 1);
     void playOne(plain, i, my);
   }
 
@@ -362,16 +451,26 @@ export function useSpeech() {
     if (my !== token) return;
     const immediate = urlsForLine(plain);
     if (immediate?.length) {
+      needInterrupt = false;
       engine.value = "cloud";
       warmUrls(immediate);
+      if (my === token) prefetchAhead(i + 1);
       await playUrlQueue(immediate, i, my);
       return;
     }
+    const kind = needInterrupt ? "interrupt" : "play";
+    needInterrupt = false;
     try {
-      const urls = await fetchCloudUrls(plain);
+      let urls = await fetchCloudUrls(plain, { kind, force: kind === "interrupt" });
       if (my !== token) return;
+      // 被取消/409 时强制再打一次当前句，避免整页静音
+      if (!urls?.length && kind === "interrupt") {
+        urls = await fetchCloudUrls(plain, { kind: "interrupt", force: true });
+        if (my !== token) return;
+      }
       if (!urls?.length) throw new Error("无音频地址");
       engine.value = "cloud";
+      prefetchAhead(i + 1);
       await playUrlQueue(urls, i, my);
     } catch {
       if (my !== token) return;

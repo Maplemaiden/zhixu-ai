@@ -4,7 +4,7 @@ import { api } from "../api";
 import { useSpeech } from "../composables/useSpeech";
 import { findTopic, resolveTopicRef } from "../data/catalog";
 import { renderRichText } from "../utils/renderRichText";
-import { clipForSpeak } from "../utils/speakPlain";
+import { answerToSpeakLines } from "../utils/speakPlain";
 import SpiritAvatarClip from "./SpiritAvatarClip.vue";
 
 const props = defineProps({
@@ -28,7 +28,7 @@ const emit = defineEmits(["open-qa", "open-topic", "stop-external", "clip-ended"
 
 const POS_KEY = "zhixu_spirit_dock_v5";
 const MIN_KEY = "zhixu_spirit_minimized_v1";
-const { speaking, paused, currentLine, stop, speakText } = useSpeech();
+const { speaking, paused, currentLine, stop, pause, resume, speakLines } = useSpeech();
 
 /** 收起：9:16 竖窗（含花边） */
 const DOCK_W = 108;
@@ -328,6 +328,18 @@ function stopLocalSpeech() {
   stop();
 }
 
+function pauseLocalSpeech() {
+  if (!speaking.value || paused.value) return false;
+  pause();
+  return true;
+}
+
+function resumeLocalSpeech() {
+  if (!paused.value) return false;
+  resume();
+  return true;
+}
+
 function pauseClipInPlace() {
   if (clipRef.value?.pauseInPlace) clipRef.value.pauseInPlace();
   else clipRef.value?.pauseClip?.();
@@ -343,6 +355,10 @@ function getClipRemainingMs() {
 
 function isLocalSpeaking() {
   return !!speaking.value && !paused.value;
+}
+
+function isLocalPaused() {
+  return !!speaking.value && !!paused.value;
 }
 
 function stopAll(e) {
@@ -362,10 +378,13 @@ function togglePlay(e) {
 
 defineExpose({
   stopLocalSpeech,
+  pauseLocalSpeech,
+  resumeLocalSpeech,
   pauseClipInPlace,
   resumeClipInPlace,
   getClipRemainingMs,
   isLocalSpeaking,
+  isLocalPaused,
   revealIfMinimized,
   isMinimized: () => minimized.value,
 });
@@ -385,7 +404,9 @@ async function sendQuick() {
     const answer = res.answer || "这次没答上来，换个问法试试。";
     lastReply.value = answer;
     input.value = "";
-    speakText(clipForSpeak(answer, 320));
+    // 与答疑空间一致：按句云 TTS（Cherry），失败不掉浏览器系统音
+    const lines = answerToSpeakLines(answer);
+    if (lines.length) speakLines(lines, { preferCloud: true });
   } catch (e) {
     error.value = e.message || String(e);
     lastReply.value = error.value;

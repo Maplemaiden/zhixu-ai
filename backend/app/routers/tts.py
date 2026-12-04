@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -20,6 +20,11 @@ class TtsBody(BaseModel):
     voice: str | None = Field(default=None, max_length=64)
     language_type: str | None = Field(default=None, max_length=32)
     rate: float | None = Field(default=None, ge=0.5, le=2.0, description="语速，1.0 正常；≠1 时本地 atempo")
+    priority: str | None = Field(
+        default=None,
+        max_length=16,
+        description="interrupt=新开一页打断旧合成；play=同页续句；prefetch=后台预取",
+    )
 
 
 @router.get("/preview")
@@ -72,18 +77,33 @@ def desk_speak_map():
 
 
 @router.post("/speak")
-async def speak(body: TtsBody):
+async def speak(body: TtsBody, request: Request):
     if not tts_svc.available():
         raise HTTPException(status_code=503, detail="未配置 DASHSCOPE_API_KEY，无法使用云 TTS")
+    priority = (body.priority or "").strip().lower()
+    # 只有「新开一页/新会话」才 bump；同页续句用 play，避免把自己正在打的首句 409 掉
+    if priority == "interrupt":
+        tts_svc.bump_play_epoch()
+    # play 续句不绑世代；prefetch/interrupt 绑世代，被新 interrupt 后让路
+    start_epoch = None if priority == "play" else tts_svc.current_play_epoch()
+    if await request.is_disconnected():
+        raise HTTPException(status_code=409, detail="tts-cancelled")
     try:
         result = await tts_svc.synthesize(
             body.text,
             voice=body.voice,
             language_type=body.language_type,
             rate=body.rate,
+            start_epoch=start_epoch,
+            request=request,
+            # 打断路径不排队等旧锁，否则跳页仍要干等几十秒
+            skip_lock=priority == "interrupt",
         )
         return result
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except RuntimeError as e:
-        raise HTTPException(status_code=502, detail=str(e)) from e
+        msg = str(e)
+        if msg in ("tts-superseded", "tts-cancelled"):
+            raise HTTPException(status_code=409, detail=msg) from e
+        raise HTTPException(status_code=502, detail=msg) from e

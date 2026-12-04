@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api } from "../api";
-import { prefetchLinesSerial, useSpeech } from "../composables/useSpeech";
+import { abortBackgroundTts, prefetchLinesSerial, useSpeech } from "../composables/useSpeech";
 import { renderRichText } from "../utils/renderRichText";
 import { clipForSpeak } from "../utils/speakPlain";
 
@@ -34,6 +34,10 @@ let advanceTimer = null;
 let nextPagePrefetchTimer = null;
 /** @type {(() => void) | null} */
 let cancelNextPagePrefetch = null;
+/** 连点缩略图时：只对「停住的那一页」开口播，避免中间页把百炼堵死 */
+let narrateTimer = null;
+let narrateGen = 0;
+let lastManualGoAt = 0;
 let stageRo = null;
 let thumbRo = null;
 let askSeq = 0;
@@ -89,31 +93,37 @@ function say(text) {
 }
 
 function narrateCurrent() {
-  fullAnswer.value = "";
-  captionExpanded.value = false;
-  const lines = lectureLines(slide.value, current.value);
-  if (!lines.length) return;
-  // 按句口播：首句先返回先播，勿拼成整页一块请求
-  speakLines(lines, { preferCloud: true });
+  beginNarrationFor(current.value);
 }
 
-/** 进当前页后：串行按句预取下一页（低优先级，不堵本页首句；不整页并行） */
-function schedulePrefetchNextPage(pageIndex) {
+function clearNextPagePrefetch() {
   if (nextPagePrefetchTimer) {
     clearTimeout(nextPagePrefetchTimer);
     nextPagePrefetchTimer = null;
   }
   cancelNextPagePrefetch?.();
   cancelNextPagePrefetch = null;
+}
+
+function clearNarrateTimer() {
+  if (narrateTimer) {
+    clearTimeout(narrateTimer);
+    narrateTimer = null;
+  }
+}
+
+/** 进当前页后：串行按句预取下一页（低优先级，不堵本页首句；不整页并行） */
+function schedulePrefetchNextPage(pageIndex) {
+  clearNextPagePrefetch();
   const next = slides.value[pageIndex + 1];
   if (!next) return;
   const lines = lectureLines(next, pageIndex + 1);
   if (!lines.length) return;
-  // 本页首句（静态开场）先出声；约 1s 后再按句预取下一页，避免抢带宽
+  // 本页首句先出声；再晚一点预取下一页，避免和当前页抢百炼
   nextPagePrefetchTimer = setTimeout(() => {
     nextPagePrefetchTimer = null;
     cancelNextPagePrefetch = prefetchLinesSerial(lines);
-  }, 1000);
+  }, 1800);
 }
 
 function clearAdvance() {
@@ -121,6 +131,26 @@ function clearAdvance() {
     clearTimeout(advanceTimer);
     advanceTimer = null;
   }
+}
+
+/** 立刻停旧播 + 取消一切后台合成；页面可先切过去 */
+function haltSpeechPipeline() {
+  clearNarrateTimer();
+  clearNextPagePrefetch();
+  clearAdvance();
+  narrateGen += 1;
+  abortBackgroundTts();
+  stopSpeech();
+  emitSpeech();
+}
+
+function beginNarrationFor(pageIndex) {
+  const lines = lectureLines(slides.value[pageIndex], pageIndex);
+  if (!lines.length) return;
+  fullAnswer.value = "";
+  captionExpanded.value = false;
+  speakLines(lines, { preferCloud: true });
+  schedulePrefetchNextPage(pageIndex);
 }
 
 function scrollActiveThumb() {
@@ -148,19 +178,40 @@ function fitThumbs() {
   thumbScale.value = Math.max(0.05, (w - 4) / SLIDE_W);
 }
 
-function go(i) {
+/**
+ * @param {number} i
+ * @param {{ immediate?: boolean }} [opts] immediate=自动连播，立刻口播；
+ *   手动切页：停住才打 TTS；连跳时中间页不请求，避免百炼排队。
+ */
+function go(i, opts = {}) {
   if (i < 0 || i >= slides.value.length) return;
   askSeq += 1;
   askLoading.value = false;
-  clearAdvance();
+
+  const immediate = opts.immediate === true;
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const rapid = !immediate && lastManualGoAt > 0 && now - lastManualGoAt < 480;
+  if (!immediate) lastManualGoAt = now;
+
+  haltSpeechPipeline();
   current.value = i;
   if (i + 8 > thumbWindowMax.value) thumbWindowMax.value = Math.min(slides.value.length, i + 8);
   lastCaption.value = "";
   fullAnswer.value = "";
   captionExpanded.value = false;
-  narrateCurrent();
-  schedulePrefetchNextPage(i);
   scrollActiveThumb();
+
+  if (immediate || !rapid) {
+    beginNarrationFor(i);
+    return;
+  }
+  // 连点缩略图：等停住再讲，中间页不打 TTS
+  const my = narrateGen;
+  narrateTimer = setTimeout(() => {
+    narrateTimer = null;
+    if (my !== narrateGen || current.value !== i) return;
+    beginNarrationFor(i);
+  }, 340);
 }
 
 function advance() {
@@ -171,14 +222,12 @@ function advance() {
     say("这一段讲完了。可以点「考我一下」，或回看任一页。");
     return;
   }
-  go(current.value + 1);
+  go(current.value + 1, { immediate: true });
 }
 
 function stopAuto() {
   autoPlay.value = false;
-  clearAdvance();
-  stopSpeech();
-  emitSpeech();
+  haltSpeechPipeline();
 }
 
 function play() {
@@ -280,15 +329,15 @@ async function sendAsk() {
 }
 
 function bootDeck() {
-  stopAuto();
+  haltSpeechPipeline();
+  autoPlay.value = false;
   current.value = 0;
   thumbWindowMax.value = 12;
   mode.value = "ppt";
   lastCaption.value = "";
   fullAnswer.value = "";
   captionExpanded.value = false;
-  narrateCurrent();
-  schedulePrefetchNextPage(0);
+  beginNarrationFor(0);
   scrollActiveThumb();
   nextTick(() => {
     fitStage();
@@ -357,13 +406,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  stopAuto();
-  if (nextPagePrefetchTimer) {
-    clearTimeout(nextPagePrefetchTimer);
-    nextPagePrefetchTimer = null;
-  }
-  cancelNextPagePrefetch?.();
-  cancelNextPagePrefetch = null;
+  haltSpeechPipeline();
+  autoPlay.value = false;
   emit("speech", { speaking: false, line: "" });
   stageRo?.disconnect();
   thumbRo?.disconnect();

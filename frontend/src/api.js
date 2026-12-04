@@ -153,11 +153,13 @@ export const api = {
   ttsSpeak: (text, extra = {}) =>
     request("/tts/speak", {
       method: "POST",
+      signal: extra.signal,
       body: JSON.stringify({
         text,
         voice: extra.voice ?? undefined,
         language_type: extra.languageType ?? undefined,
         rate: extra.rate ?? undefined,
+        priority: extra.priority ?? undefined,
       }),
     }),
 };

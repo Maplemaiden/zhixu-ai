@@ -97,6 +97,72 @@ def _extract_terms(query: str) -> list[str]:
     return terms
 
 
+# 产品「第 N 讲」→ 知识 md（第九讲对应教材第九章；第十一讲旧稿仍可命中）
+_LECTURE_SOURCES: dict[int, tuple[str, ...]] = {
+    1: ("概述_第一讲.md",),
+    2: ("期望值_第二讲.md",),
+    3: ("不确定型决策_第三讲.md",),
+    4: ("效用并合_第四讲.md",),
+    5: ("DEA_第五讲.md",),
+    6: ("目标规划_第六讲.md",),
+    7: ("AHP_第七讲.md",),
+    8: ("马尔可夫_第八讲.md",),
+    9: ("多属性决策_第九章.md", "多属性决策_第十一讲.md"),
+    10: ("离散事件仿真_第十讲.md",),
+    11: ("多属性决策_第十一讲.md", "多属性决策_第九章.md"),
+}
+
+_OUTLINE_HINTS = (
+    "思维导图",
+    "知识结构",
+    "知识图谱",
+    "大纲",
+    "目录",
+    "章节结构",
+    "内容结构",
+    "本讲内容",
+    "讲了什么",
+    "学什么",
+    "知识点梳理",
+    "框架",
+)
+
+
+def _lecture_nums(query: str) -> list[int]:
+    nums: list[int] = []
+    for m in re.finditer(r"第\s*([0-9一二三四五六七八九十两]+)\s*讲", query):
+        raw = m.group(1)
+        if raw.isdigit():
+            n = int(raw)
+        else:
+            table = {
+                "一": 1,
+                "二": 2,
+                "两": 2,
+                "三": 3,
+                "四": 4,
+                "五": 5,
+                "六": 6,
+                "七": 7,
+                "八": 8,
+                "九": 9,
+                "十": 10,
+            }
+            if raw == "十一":
+                n = 11
+            elif raw in table:
+                n = table[raw]
+            else:
+                continue
+        if 1 <= n <= 11 and n not in nums:
+            nums.append(n)
+    return nums
+
+
+def _is_outline_query(query: str) -> bool:
+    return any(h in query for h in _OUTLINE_HINTS)
+
+
 def retrieve(query: str, top_k: int = 4) -> list[dict]:
     chunks = load_chunks()
     if not chunks:
@@ -104,6 +170,10 @@ def retrieve(query: str, top_k: int = 4) -> list[dict]:
     q_terms = _extract_terms(query)
     q_upper = query.upper()
     scored: list[tuple[float, dict]] = []
+    lecture_nums = _lecture_nums(query)
+    lecture_files = {f for n in lecture_nums for f in _LECTURE_SOURCES.get(n, ())}
+    outline = _is_outline_query(query)
+    want_k = 8 if (outline and lecture_files) else top_k
 
     is_ev_core = (
         "期望值准则" in query
@@ -132,6 +202,16 @@ def retrieve(query: str, top_k: int = 4) -> list[dict]:
                 score += 3.5 * weight
             if t_up in text_upper:
                 score += weight * (1.0 + 0.25 * min(text_upper.count(t_up), 5))
+
+        if lecture_files and source in lecture_files:
+            score += 18
+            if outline and (
+                title in {"课程信息", "整理说明"}
+                or "内容结构" in text[:400]
+                or re.match(r"^#{1,3}\s*[一二三四五六七八九十]+[、.]", title)
+                or re.match(r"^[0-9]+(\.[0-9]+)*\s", title)
+            ):
+                score += 14
 
         if is_ev_core:
             if "期望值_第二讲" in source:
@@ -200,11 +280,29 @@ def retrieve(query: str, top_k: int = 4) -> list[dict]:
             ):
                 score += 6
 
+        # 大纲/导图需要「课程信息·内容结构」；其它问答仍压低附录噪声
         if title in {"课程信息", "整理说明"} or "附录" in title or "图片索引" in title:
-            score *= 0.15
+            if outline and source in lecture_files and title == "课程信息":
+                score += 8
+            else:
+                score *= 0.15
 
         if score > 0:
             scored.append((score, c))
 
     scored.sort(key=lambda x: x[0], reverse=True)
-    return [c for _, c in scored[:top_k]]
+    picked = [c for _, c in scored[:want_k]]
+
+    # 指定讲次的大纲题：保证该讲「课程信息」进上下文，避免只抽到零散小节
+    if outline and lecture_files:
+        have = {c["id"] for c in picked}
+        for c in chunks:
+            if c["source"] in lecture_files and c["title"] == "课程信息" and c["id"] not in have:
+                picked.insert(0, c)
+                break
+        if lecture_files:
+            preferred = [c for c in picked if c["source"] in lecture_files]
+            others = [c for c in picked if c["source"] not in lecture_files]
+            picked = (preferred + others)[:want_k]
+
+    return picked[:want_k]

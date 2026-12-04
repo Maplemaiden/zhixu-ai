@@ -93,16 +93,34 @@ def classify(body: ClassifyBody):
     return classify_question(body.question)
 
 
+_LECTURE_HINTS = {
+    1: "第一讲 决策理论与方法概述",
+    2: "第二讲 风险型决策（期望值准则、决策树、贝叶斯）",
+    3: "第三讲 不确定型决策分析",
+    4: "第四讲 多维效用并合",
+    5: "第五讲 DEA",
+    6: "第六讲 目标规划",
+    7: "第七讲 AHP",
+    8: "第八讲 马尔可夫",
+    9: "第九讲 多属性决策",
+    10: "第十讲 离散事件仿真",
+}
+
+
 def _build_system(card: dict | None, section: int | None, section_label: str | None) -> str:
     label = section_label or (SECTION_LABELS.get(section) if section is not None else None)
     parts = [
         "你是《决策理论与方法》课程助教。",
-        "只依据给定课程资料与步骤卡讲解；符号与步骤必须与步骤卡一致，禁止另造记号。",
+        "依据给定课程资料与步骤卡讲解；符号与步骤必须与步骤卡一致，禁止另造记号。",
         "凡出现公式，必须使用 LaTeX：行内用 $...$，独立式用 $$...$$。",
         "禁止写成 E(ai)=sum 这类伪代码；优先引用步骤卡中的标准公式模板。",
         "若学生说「这一步 / 这里 / 刚才」，默认指当前学习段对应内容，结合步骤卡解释。",
-        "资料检索不足时：先用步骤卡能回答的部分（符号表、标准步骤、公式），再说明缺哪段教材细节；不要整段空拒。",
-        "不要编造课程资料中没有的数值；回答末尾列出引用的来源文件名。",
+        "禁止编造的是具体数值、未给出的算例结果、以及资料里没有的公式符号；"
+        "不要把「检索片段不完整」说成「本课没有这一讲」。",
+        "学生要思维导图、大纲、知识结构、章节框架时：根据资料中的章节标题与内容结构主动整理成层次大纲，"
+        "可以归纳小节主题；不要因片段不全就拒绝整张导图。缺细节时在对应节点标注「细节见学习台/课件」，继续给出主干。",
+        "资料检索偏少时：先用已命中资料与步骤卡能讲清的部分作答；不要整段空拒，也不要改口去讲无关章节。",
+        "回答末尾列出引用的来源文件名。",
         "若学生附带图片：先读图中的文字、表格与结构，再结合课程资料讲解；"
         "看不清或被裁切的内容要说明，禁止脑补数字；决策现场相关数字仍只信程序结果摘要。",
     ]
@@ -115,6 +133,12 @@ def _build_system(card: dict | None, section: int | None, section_label: str | N
         parts.append(
             "学生正在看本讲案例说明：结合案例要素与教材规则讲解；"
             "不要编造未给出的数值，也不要假装这里有程序调参。"
+        )
+    elif label == "做题答疑" or section == 3:
+        parts.append(
+            "学生正在做题答疑。若问题附带「当前小测」的题干、选项、学生选择、判定和正确选项，"
+            "讲解错因时必须原样使用这些事实，禁止声称没看到题目或作答，禁止改写选项与对错。"
+            "学生尚未提交时，不要直接说出正确选项。"
         )
     if card:
         if label:
@@ -152,6 +176,11 @@ def ask(body: AskBody):
         query = f"{recent_user} {question}"
     if card and card.get("title"):
         query = f"{query} {card['title']}"
+    # 「第N讲」补上讲名关键词，避免只命中通用词而漂到别的章
+    for n in rag._lecture_nums(question):
+        hint = _LECTURE_HINTS.get(n)
+        if hint:
+            query = f"{query} {hint}"
     hits = rag.retrieve(query)
     context = "\n\n---\n\n".join(
         f"来源：{h['source']}\n标题：{h['title']}\n{h['text'][:1200]}" for h in hits

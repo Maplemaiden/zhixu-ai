@@ -5,8 +5,10 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import subprocess
+from contextlib import suppress
 from pathlib import Path
 
 import httpx
@@ -16,6 +18,75 @@ from app.config import ROOT, get_settings
 # 官方单次 text 上限 600 字符；略留余量
 _TTS_MAX_CHARS = 580
 _CACHE_DIR = ROOT / "backend" / "data" / "tts_cache"
+# 当前页口播世代：新的 play 到来时，旧页/预取在打云端前让路
+_play_epoch = 0
+# 百炼云端合成互斥：连跳时避免 N 路并行把当前页堵到很久
+_cloud_lock = asyncio.Lock()
+# 正在打的那一路百炼 HTTP；换页时直接 cancel，避免新页干等几十秒
+_active_http_task: asyncio.Task | None = None
+
+
+def bump_play_epoch() -> int:
+    global _play_epoch, _active_http_task
+    _play_epoch += 1
+    task = _active_http_task
+    if task is not None and not task.done():
+        task.cancel()
+    return _play_epoch
+
+
+def current_play_epoch() -> int:
+    return _play_epoch
+
+
+async def _tts_should_yield(start_epoch: int | None, request) -> None:
+    """当前页已换或客户端已断开时，不要再打百炼。"""
+    if start_epoch is not None and current_play_epoch() != start_epoch:
+        raise RuntimeError("tts-superseded")
+    if request is not None and await request.is_disconnected():
+        raise RuntimeError("tts-cancelled")
+
+
+async def _acquire_cloud_lock(start_epoch: int | None, request) -> None:
+    """等锁时也要能让路，避免旧请求占着、新页一直挂起。"""
+    while True:
+        await _tts_should_yield(start_epoch, request)
+        try:
+            await asyncio.wait_for(_cloud_lock.acquire(), timeout=0.15)
+            return
+        except asyncio.TimeoutError:
+            continue
+
+
+async def _cancellable_dashscope_post(
+    client: httpx.AsyncClient,
+    *,
+    url: str,
+    headers: dict,
+    payload: dict,
+    start_epoch: int | None,
+    request,
+) -> httpx.Response:
+    """打百炼时可被换页/断连打断，释放锁给当前页。"""
+    global _active_http_task
+    task = asyncio.create_task(client.post(url, headers=headers, json=payload))
+    _active_http_task = task
+    try:
+        while not task.done():
+            await _tts_should_yield(start_epoch, request)
+            await asyncio.wait({task}, timeout=0.12)
+        return task.result()
+    except asyncio.CancelledError as e:
+        raise RuntimeError("tts-cancelled") from e
+    except Exception:
+        if not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+        raise
+    finally:
+        if _active_http_task is task:
+            _active_http_task = None
 
 # 知知默认可用音色（产品里可覆写 voice）
 VOICE_PRESETS = {
@@ -400,6 +471,9 @@ async def synthesize(
     voice: str | None = None,
     language_type: str | None = None,
     rate: float | None = None,
+    start_epoch: int | None = None,
+    request=None,
+    skip_lock: bool = False,
 ) -> dict:
     """合成一段文本，返回可播放的 audio_url。命中内容缓存时不打云端。"""
     settings = get_settings()
@@ -461,43 +535,74 @@ async def synthesize(
             "chunks": len(pieces),
         }
 
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    locked = False
+    if not skip_lock:
+        await _acquire_cloud_lock(start_epoch, request)
+        locked = True
+    try:
+        await _tts_should_yield(start_epoch, request)
+        # 进锁后再查一次缓存：前面并行请求可能刚写完
+        still_missing: list[tuple[int, str, str]] = []
         for idx, piece, key in missing:
-            payload = {
-                "model": model,
-                "input": {
-                    "text": piece,
-                    "voice": use_voice,
-                    "language_type": use_lang,
-                },
-            }
-            res = await client.post(
-                settings.dashscope_tts_url,
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
+            hit = lookup_cached_url(
+                piece,
+                voice=use_voice,
+                language_type=use_lang,
+                rate=use_rate,
+                model=model,
             )
-            data = res.json() if res.content else {}
-            if res.status_code >= 400:
-                msg = (
-                    data.get("message")
-                    or data.get("code")
-                    or data.get("detail")
-                    or res.text
-                    or f"HTTP {res.status_code}"
-                )
-                raise RuntimeError(f"百炼 TTS 失败：{msg}")
-            audio = (data.get("output") or {}).get("audio") or {}
-            url = audio.get("url") or ""
-            if not url:
-                url = (data.get("output") or {}).get("audio_url") or ""
-            if not url:
-                raise RuntimeError(f"百炼 TTS 未返回音频地址：{data}")
-            url, rate_mode = await _cache_local_audio(client, url, use_rate, cache_key=key)
-            urls[idx] = url
-            synthesized += 1
+            if hit:
+                urls[idx] = hit
+                cache_hits += 1
+            else:
+                still_missing.append((idx, piece, key))
+        missing = still_missing
+        if missing:
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                for idx, piece, key in missing:
+                    await _tts_should_yield(start_epoch, request)
+                    payload = {
+                        "model": model,
+                        "input": {
+                            "text": piece,
+                            "voice": use_voice,
+                            "language_type": use_lang,
+                        },
+                    }
+                    res = await _cancellable_dashscope_post(
+                        client,
+                        url=settings.dashscope_tts_url,
+                        headers={
+                            "Authorization": f"Bearer {api_key}",
+                            "Content-Type": "application/json",
+                        },
+                        payload=payload,
+                        start_epoch=start_epoch,
+                        request=request,
+                    )
+                    data = res.json() if res.content else {}
+                    if res.status_code >= 400:
+                        msg = (
+                            data.get("message")
+                            or data.get("code")
+                            or data.get("detail")
+                            or res.text
+                            or f"HTTP {res.status_code}"
+                        )
+                        raise RuntimeError(f"百炼 TTS 失败：{msg}")
+                    audio = (data.get("output") or {}).get("audio") or {}
+                    url = audio.get("url") or ""
+                    if not url:
+                        url = (data.get("output") or {}).get("audio_url") or ""
+                    if not url:
+                        raise RuntimeError(f"百炼 TTS 未返回音频地址：{data}")
+                    url, rate_mode = await _cache_local_audio(client, url, use_rate, cache_key=key)
+                    urls[idx] = url
+                    synthesized += 1
+                    await _tts_should_yield(start_epoch, request)
+    finally:
+        if locked and _cloud_lock.locked():
+            _cloud_lock.release()
 
     if cache_hits and not synthesized:
         rate_mode = "content_cache"
