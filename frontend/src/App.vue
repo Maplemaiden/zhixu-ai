@@ -4,17 +4,23 @@ import { api } from "./api";
 import { useAuth } from "./composables/useAuth";
 import { prefetchLines, useSpeech, warmClassroomOpenings } from "./composables/useSpeech";
 import {
+  addFavorite,
   addWrong,
+  isFavorite,
   numLearned,
   recordQuizAnswer,
+  removeFavorite,
+  removeWrong,
   saveProgress,
   store,
   switchStoreUser,
+  toggleFavorite,
   wrongFor,
 } from "./composables/useStore";
 import AskSpace from "./components/AskSpace.vue";
 import AvatarPanel from "./components/AvatarPanel.vue";
 import CaseLab from "./components/CaseLab.vue";
+import CourseMindmap from "./components/CourseMindmap.vue";
 import HintTip from "./components/HintTip.vue";
 import LessonReadingPanel from "./components/LessonReadingPanel.vue";
 import LoginView from "./components/LoginView.vue";
@@ -119,6 +125,8 @@ let suppressHashSync = false;
 let initializedSessionFor = "";
 let pendingPresetQuestion = "";
 const pendingScrollNote = ref(null);
+/** 从星标题目回流时，定位到具体题号 */
+let pendingQuizFocusId = "";
 
 function formatSourceItem(s) {
   const cleanTitle = String(s?.title || "").replace(/^[\ufeff\s]*#+\s*/, "").trim();
@@ -548,6 +556,8 @@ const crumb = computed(() => {
   if (view.value === "review") {
     if (reviewTab.value === "notes") return "复习与记录 / 我的标注";
     if (reviewTab.value === "wrong") return "复习与记录 / 历史错题";
+    if (reviewTab.value === "favorites") return "复习与记录 / 星标题目";
+    if (reviewTab.value === "summary") return "复习与记录 / 课程脑图";
     return "复习与记录";
   }
   if (view.value === "lesson" && current.value) {
@@ -600,9 +610,24 @@ const homeContinue = computed(() => {
   };
 });
 
-/** 首页只有一段欢迎语，播放器的上一段/下一段给出明确反馈 */
-function homeSpeakHint() {
-  speakText(`欢迎回来。今天我们学${homeContinue.value.title}。`);
+const homeAvatarRef = ref(null);
+
+/** 首页默认口播是 G01 问候短片，不是「欢迎回来·继续学习」 */
+function playHomeGreeting() {
+  stop();
+  const clip = getClip(greetingClipId());
+  if (clip?.text) currentLine.value = clip.text;
+  if (homeAvatarRef.value?.replayGreeting) {
+    homeAvatarRef.value.replayGreeting();
+    return;
+  }
+  // 兜底：无短片组件时用云口播念问候句
+  if (clip?.text) speakLines([clip.text], { preferCloud: true });
+}
+
+function stopHomeGreeting() {
+  homeAvatarRef.value?.stopGreeting?.();
+  stop();
 }
 
 function toggleOutline(chapterId) {
@@ -1298,7 +1323,7 @@ function applyStateFromHash() {
     } else if (head === "classroom" && parts[1] && hasLectureDeck(parts[1])) {
       openClassroom(parts[1]);
     } else if (head === "review") {
-      if (parts[1] && ["summary", "wrong", "notes"].includes(parts[1])) {
+      if (parts[1] && ["summary", "wrong", "favorites", "notes"].includes(parts[1])) {
         reviewTab.value = parts[1];
       }
       go("review");
@@ -1409,6 +1434,7 @@ watch(activeTopicId, async () => {
     persistLesson(activeTopicId.value, desired);
   }
   if (pendingScrollNote.value) scrollToPendingNote();
+  applyPendingQuizFocus();
   // 目录/首页进讲：资源就绪后再播 LnA + 讲解口播
   if (wantSpeak && view.value === "lesson") playSection();
 });
@@ -1763,7 +1789,7 @@ function sectionSpeech({ afterClip = null } = {}) {
   } else {
     quizLines.push(`做一道练习，检验你是否掌握${t.title}。`);
   }
-  quizLines.push("不会的题目可以直接追问；答错会进入错题记录。");
+  quizLines.push("不会的题目可以直接追问；答错会进入错题记录；答对也可收入星标题目。");
   return quizLines;
 }
 
@@ -2043,6 +2069,41 @@ const currentQuiz = computed(() => {
   if (!list.length) return quizItems.value[0] || null;
   return list[quizIndex.value % list.length];
 });
+const currentQuizFavorited = computed(() => {
+  const q = currentQuiz.value;
+  if (!q) return false;
+  return isFavorite(activeTopicId.value, q.id, q.question);
+});
+
+function applyPendingQuizFocus() {
+  const qid = pendingQuizFocusId;
+  if (!qid) return;
+  pendingQuizFocusId = "";
+  const list = choiceQuizzes.value;
+  const idx = list.findIndex((x) => x.id === qid);
+  if (idx < 0) return;
+  quizDone.value = false;
+  quizIndex.value = idx;
+  resetQuiz();
+}
+
+function toggleCurrentFavorite() {
+  const item = currentQuiz.value;
+  if (!item || item.type !== "choice") return;
+  toggleFavorite({
+    topic: activeTopicId.value,
+    questionId: item.id,
+    question: item.question,
+    bankId: bankId.value,
+    methodId: methodId.value,
+    options: item.options || null,
+  });
+}
+
+function favoriteTopicTitle(topicRef) {
+  const hit = resolveTopicRef(topicRef);
+  return hit?.topic?.title || topicRef || "未知讲次";
+}
 
 async function submitQuiz() {
   const item = currentQuiz.value;
@@ -2167,6 +2228,50 @@ function openWrongReteach(w) {
       "听完讲解后，可以再去做题答疑巩固。",
     ]);
   }, 600);
+}
+
+/** 星标本：回到对应讲的做题段，并尽量定位到该题 */
+function openFavoriteQuiz(fav) {
+  const hit = resolveTopicRef(fav?.topic);
+  if (!hit) {
+    go("catalog");
+    return;
+  }
+  const topicId = hit.topic.id;
+  pendingQuizFocusId = fav?.questionId || "";
+  const quizSec = quizSectionFor(topicId);
+  const same = activeTopicId.value === topicId && view.value === "lesson";
+  openTopic(topicId, {
+    section: quizSec,
+    ask: false,
+    speak: false,
+  });
+  if (same) {
+    // 同讲已加载：直接定位；异讲等 watch(activeTopicId) 里 applyPendingQuizFocus
+    nextTick(() => applyPendingQuizFocus());
+  }
+}
+
+function unfavoriteFromReview(fav) {
+  removeFavorite(fav);
+}
+
+function removeWrongFromReview(w) {
+  removeWrong(w);
+}
+
+function starWrongFromReview(w) {
+  if (!w) return;
+  addFavorite({
+    topic: w.topic,
+    questionId: w.questionId,
+    question: w.question,
+    options: w.options || null,
+  });
+}
+
+function wrongIsStarred(w) {
+  return isFavorite(w?.topic, w?.questionId, w?.question);
 }
 
 function sectionAskPreset() {
@@ -2413,18 +2518,20 @@ function runCoach(run) {
               </div>
               <div ref="heroArtEl" class="hero-art">
                 <AvatarPanel
+                  ref="homeAvatarRef"
                   compact
                   :speaking="speaking"
                   :paused="paused"
                   :line="currentLine || getClip(greetingClipId())?.text || '你好，我是知知。'"
                   :supported="supported"
                   section-label="首页"
-                  @play="speakText(`欢迎回来。今天我们学${homeContinue.title}。`)"
+                  engine-label="知知问候短片"
+                  @play="playHomeGreeting"
                   @pause="onPause"
                   @resume="onResume"
-                  @stop="stop"
-                  @prev="homeSpeakHint"
-                  @next="homeSpeakHint"
+                  @stop="stopHomeGreeting"
+                  @prev="playHomeGreeting"
+                  @next="playHomeGreeting"
                 />
               </div>
             </section>
@@ -2705,7 +2812,19 @@ function runCoach(run) {
                   </div>
                 </div>
                 <div class="quiz" v-else-if="currentQuiz?.type === 'choice'">
-                  <h3 style="font-size: 15px; line-height: 1.8">{{ currentQuiz.question }}</h3>
+                  <div class="quiz-head">
+                    <h3 style="font-size: 15px; line-height: 1.8; margin: 0; flex: 1">{{ currentQuiz.question }}</h3>
+                    <button
+                      class="btn btn-small quiz-fav-btn"
+                      type="button"
+                      :class="{ active: currentQuizFavorited }"
+                      :aria-pressed="currentQuizFavorited"
+                      :title="currentQuizFavorited ? '取消星标' : '星标本题'"
+                      @click="toggleCurrentFavorite"
+                    >
+                      {{ currentQuizFavorited ? "已星标" : "星标" }}
+                    </button>
+                  </div>
                   <label
                     v-for="(text, key) in currentQuiz.options"
                     :key="key"
@@ -2867,7 +2986,7 @@ function runCoach(run) {
                   :aria-selected="reviewTab === 'summary'"
                   @click="reviewTab = 'summary'"
                 >
-                  知识点速览
+                  课程脑图
                 </button>
                 <button
                   class="tab"
@@ -2881,6 +3000,16 @@ function runCoach(run) {
                 </button>
                 <button
                   class="tab"
+                  :class="{ active: reviewTab === 'favorites' }"
+                  type="button"
+                  role="tab"
+                  :aria-selected="reviewTab === 'favorites'"
+                  @click="reviewTab = 'favorites'"
+                >
+                  星标题目 ({{ store.favorites.length }})
+                </button>
+                <button
+                  class="tab"
                   :class="{ active: reviewTab === 'notes' }"
                   type="button"
                   role="tab"
@@ -2891,15 +3020,7 @@ function runCoach(run) {
                 </button>
               </div>
               <div v-if="reviewTab === 'summary'">
-                <div class="concept-box" v-for="t in readyTopics()" :key="t.id">
-                  <div class="cb-main">
-                    <h4>{{ t.title }}</h4>
-                    <p class="cb-sub">{{ reviewSubLabel(t.id) }}</p>
-                  </div>
-                  <button class="btn btn-small btn-soft cb-go" type="button" @click="openTopic(t.id)">
-                    进入
-                  </button>
-                </div>
+                <CourseMindmap :progress-label="reviewSubLabel" @open-topic="(id) => openTopic(id)" />
               </div>
               <div v-else-if="reviewTab === 'wrong'">
                 <div v-if="!store.wrong.length" class="empty">暂无错题</div>
@@ -2909,9 +3030,42 @@ function runCoach(run) {
                   <p>你的回答：{{ w.chosen }}</p>
                   <p>正确答案：{{ w.correct }}</p>
                   <p>{{ w.reason }}</p>
-                  <button class="btn btn-small btn-soft" type="button" @click="openWrongReteach(w)">
-                    回到该讲并按步骤重讲
-                  </button>
+                  <div class="note-actions">
+                    <button class="btn btn-small btn-soft" type="button" @click="openWrongReteach(w)">
+                      回到该讲并按步骤重讲
+                    </button>
+                    <button
+                      class="btn btn-small"
+                      type="button"
+                      :class="{ 'btn-soft': !wrongIsStarred(w) }"
+                      :disabled="wrongIsStarred(w)"
+                      @click="starWrongFromReview(w)"
+                    >
+                      {{ wrongIsStarred(w) ? "已星标" : "加入星标" }}
+                    </button>
+                    <button class="btn btn-small" type="button" @click="removeWrongFromReview(w)">
+                      删除
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div v-else-if="reviewTab === 'favorites'">
+                <div v-if="!store.favorites.length" class="empty">暂无星标。做题时点「星标」，或在错题本里「加入星标」。</div>
+                <div
+                  v-for="(f, i) in store.favorites.slice().reverse()"
+                  :key="f.questionId || i"
+                  class="wrong-item"
+                >
+                  <div class="tiny">{{ favoriteTopicTitle(f.topic) }} · {{ new Date(f.date).toLocaleString("zh-CN") }}</div>
+                  <h4>{{ f.question }}</h4>
+                  <div class="note-actions">
+                    <button class="btn btn-small btn-soft" type="button" @click="openFavoriteQuiz(f)">
+                      回到该题
+                    </button>
+                    <button class="btn btn-small" type="button" @click="unfavoriteFromReview(f)">
+                      取消星标
+                    </button>
+                  </div>
                 </div>
               </div>
               <div v-else>
@@ -2938,6 +3092,7 @@ function runCoach(run) {
               <p class="compact">账号：{{ user?.username }}</p>
               <p class="compact">已进入知识点：{{ numLearned() }}</p>
               <p class="compact">错题数：{{ store.wrong.length }}</p>
+              <p class="compact">星标数：{{ store.favorites.length }}</p>
               <p class="compact">标注数：{{ noteCount }}</p>
             </aside>
           </div>
@@ -5434,6 +5589,17 @@ function runCoach(run) {
 .msg-meta {
   color: #6b7290;
 }
+.quiz-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.quiz-fav-btn.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: transparent;
+}
 .quiz-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .ask-only { display: none; }
 .mobile-ask-dialog:not([open]) { display: none; }
@@ -5463,6 +5629,8 @@ function runCoach(run) {
   .lesson-md, .msg-content { overflow-wrap: anywhere; }
   .quiz .option { display: grid; grid-template-columns: auto auto minmax(0,1fr); align-items: start; gap: 8px; min-height: 44px; }
   .quiz .option input { margin-top: 3px; }
+  .quiz-head { gap: 8px; }
+  .quiz-fav-btn { flex: none; min-height: 44px; }
   .quiz-after-options { display: flex; flex-direction: column; }
   .quiz-after-options .quiz-actions { order: -1; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
   .quiz-actions .btn { min-height: 44px; padding-inline: 6px; }

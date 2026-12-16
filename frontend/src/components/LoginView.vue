@@ -164,7 +164,7 @@ async function submit() {
         <div class="auth-heading">
           <p class="section-kicker">ZHI ZHI / 学习空间</p>
           <h1 id="auth-title">{{ mode === "login" ? "欢迎回来" : "创建账号" }}</h1>
-          <p>{{ mode === "login" ? "登录后，从上次学到的地方继续。" : "注册后即可保存进度与错题。" }}</p>
+          <p>{{ mode === "login" ? "登录后，从上次学到的地方继续。" : "注册后即可保存进度、错题与星标。" }}</p>
         </div>
 
         <div class="tabs" role="tablist" aria-label="登录或注册">

@@ -1,4 +1,5 @@
 <script setup>
+import { ref } from "vue";
 import { renderRichText } from "../utils/renderRichText";
 import ZhizhiPromoClip from "./ZhizhiPromoClip.vue";
 
@@ -8,18 +9,27 @@ defineProps({
   line: { type: String, default: "" },
   supported: { type: Boolean, default: true },
   sectionLabel: { type: String, default: "" },
+  /** 覆盖播放器副标题；首页用「知知问候短片」 */
+  engineLabel: { type: String, default: "" },
   /** 首页等场景：压扁播放区与字幕，形象区不变 */
   compact: { type: Boolean, default: false },
 });
 
 defineEmits(["play", "pause", "resume", "stop", "prev", "next"]);
+
+const promoRef = ref(null);
+
+defineExpose({
+  replayGreeting: () => promoRef.value?.replay?.(),
+  stopGreeting: () => promoRef.value?.stopClip?.(),
+});
 </script>
 
 <template>
   <aside class="avatar-panel card" :class="{ compact }">
     <div class="avatar-scene" :class="{ speaking: speaking && !paused }">
       <!-- G01 问候短片：替换原 CSS 占位形象；播完停末帧 -->
-      <ZhizhiPromoClip variant="home" />
+      <ZhizhiPromoClip ref="promoRef" variant="home" />
     </div>
 
     <div class="avatar-status">
@@ -45,7 +55,7 @@ defineEmits(["play", "pause", "resume", "stop", "prev", "next"]);
         <button class="player-btn" type="button" title="下一段" @click="$emit('next')">›</button>
       </div>
       <div class="player-sub">
-        <span>{{ supported ? "浏览器语音播报" : "仅字幕模式" }}</span>
+        <span>{{ engineLabel || (supported ? "浏览器语音播报" : "仅字幕模式") }}</span>
         <button class="link" type="button" @click="$emit('stop')">停止</button>
       </div>
     </div>
