@@ -30,8 +30,8 @@ const POS_KEY = "zhixu_spirit_dock_v5";
 const MIN_KEY = "zhixu_spirit_minimized_v1";
 const { speaking, paused, currentLine, stop, pause, resume, speakLines } = useSpeech();
 
-/** 收起：9:16 竖窗（含花边） */
-const DOCK_W = 108;
+/** 收起：5:8 竖窗，与展开时取景一致 */
+const DOCK_W = 120;
 const DOCK_H = 192;
 /** 最小化：头像小球 */
 const BALL_W = 56;
@@ -542,7 +542,6 @@ onUnmounted(() => {
     >
       <div :class="expanded ? 'spirit-stage' : 'spirit-dock-stage'">
         <div class="spirit-frame">
-          <span class="spirit-frame-ornament" aria-hidden="true" />
           <SpiritAvatarClip
             ref="clipRef"
             :variant="expanded ? 'panel' : 'dock'"
@@ -583,7 +582,7 @@ onUnmounted(() => {
           <textarea
             v-model="input"
             rows="2"
-            placeholder="提问…"
+            placeholder="提问…" aria-label="向知知提问"
             @keydown="onSpiritKeydown"
           />
 
@@ -605,362 +604,55 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.spirit-float {
-  position: fixed;
-  z-index: 200;
-  touch-action: none;
-  user-select: none;
-}
-.spirit-float.dragging {
-  cursor: grabbing;
-}
-.spirit-dock:focus-visible,
-.spirit-ball:focus-visible {
-  outline: 2px solid #6658df;
-  outline-offset: 3px;
-}
-
-/* —— 最小化：头像小球 —— */
-.spirit-ball {
-  width: 56px;
-  height: 56px;
-  border: 0;
-  padding: 0;
-  border-radius: 50%;
-  overflow: hidden;
-  cursor: grab;
-  position: relative;
-  outline: none;
-  background:
-    linear-gradient(160deg, #f7f1ff 0%, #e4d4f6 100%);
-  box-shadow:
-    0 10px 24px rgba(72, 48, 120, 0.28),
-    inset 0 0 0 2px rgba(255, 255, 255, 0.85),
-    inset 0 0 0 3px rgba(155, 122, 216, 0.45);
-}
-.spirit-float.dragging .spirit-ball {
-  cursor: grabbing;
-}
-.spirit-ball-face {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  /* 裁到脸部附近 */
-  object-position: center 18%;
-  pointer-events: none;
-  user-select: none;
-}
-
-/* —— 收起：保留背景 + 花边竖窗 —— */
-.spirit-dock {
-  width: 108px;
-  height: 192px;
-  border: 0;
-  padding: 0;
-  border-radius: 26px;
-  background: transparent;
-  color: #18263f;
-  display: block;
-  cursor: grab;
-  position: relative;
-  outline: none;
-  overflow: visible;
-}
-.spirit-float.dragging .spirit-dock {
-  cursor: grabbing;
-}
-.spirit-dock-stage {
-  width: 100%;
-  height: 100%;
-}
-.spirit-dock .spirit-frame {
-  width: 100%;
-  height: 100%;
-}
-.spirit-dock .spirit-frame :deep(.spirit-clip) {
-  height: 100%;
-  aspect-ratio: auto;
-  border-radius: 18px;
-}
-
-/* 花边外框：双线 + 角饰 */
-.spirit-frame {
-  position: relative;
-  box-sizing: border-box;
-  padding: 5px;
-  border-radius: 24px;
-  background:
-    linear-gradient(160deg, #f7f1ff 0%, #ebe1fb 42%, #d9c8f2 100%);
-  box-shadow:
-    0 14px 32px rgba(72, 48, 120, 0.22),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.75);
-}
-.spirit-frame::before {
-  content: "";
-  position: absolute;
-  inset: 3px;
-  border-radius: 20px;
-  border: 1.5px solid rgba(124, 92, 196, 0.45);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.55);
-  pointer-events: none;
-  z-index: 2;
-}
-.spirit-frame-ornament {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 3;
-}
-.spirit-frame-ornament::before,
-.spirit-frame-ornament::after {
-  content: "";
-  position: absolute;
-  width: 14px;
-  height: 14px;
-  border: 2px solid #9b7ad8;
-  border-radius: 3px;
-  opacity: 0.85;
-}
-.spirit-frame-ornament::before {
-  top: 7px;
-  left: 7px;
-  border-right: 0;
-  border-bottom: 0;
-}
-.spirit-frame-ornament::after {
-  right: 7px;
-  bottom: 7px;
-  border-left: 0;
-  border-top: 0;
-}
-.spirit-tag {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 10px;
-  z-index: 4;
-  padding: 3px 0;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.9);
-  border: 1px solid rgba(155, 122, 216, 0.35);
-  box-shadow: 0 6px 14px rgba(72, 48, 120, 0.12);
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-align: center;
-  pointer-events: none;
-  color: #5448b8;
-}
-.spirit-pulse {
-  position: absolute;
-  inset: -6px;
-  border-radius: 30px;
-  border: 2px solid #9be2cd;
-  animation: pulse 1.2s ease-out infinite;
-  pointer-events: none;
-  z-index: 5;
-}
-@keyframes pulse {
-  from {
-    opacity: 0.9;
-    transform: scale(0.98);
-  }
-  to {
-    opacity: 0;
-    transform: scale(1.06);
-  }
-}
-
-/* —— 展开：横向；宽高锁死，停播/长字幕不得把整块撑大 —— */
+.spirit-float { position: fixed; z-index: 200; touch-action: none; user-select: none; }
+.spirit-ball, .spirit-dock, .spirit-panel { position: relative; cursor: grab; box-shadow: var(--shadow-float); }
+.dragging :is(.spirit-ball, .spirit-dock, .spirit-panel) { cursor: grabbing; }
+.spirit-ball { width: 56px; height: 56px; padding: 0; background: var(--primary-soft); border: 1px solid var(--control-line); border-radius: var(--radius); overflow: hidden; }
+.spirit-ball-face { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center 18%; pointer-events: none; user-select: none; }
+/* 与 DOCK_W/DOCK_H、PANEL_W/PANEL_H 和最小化球的脚本规格同步。 */
+.spirit-dock { width: 120px; height: 192px; border-radius: 10px; }
+.spirit-dock-stage, .spirit-frame { width: 100%; height: 100%; border-radius: inherit; }
+.spirit-frame :deep(.spirit-clip) { height: 100%; width: 100%; aspect-ratio: auto; }
+.spirit-pulse { position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 2px var(--ok); pointer-events: none; }
 .spirit-panel {
-  width: min(360px, calc(100vw - 24px));
+  width: 360px;
   height: 280px;
-  max-height: min(280px, calc(100vh - 24px));
-  box-sizing: border-box;
+  max-height: calc(100dvh - 24px);
+  padding: 10px;
+  border: 1px solid var(--control-line);
+  border-radius: 4px;
+  background: var(--surface);
   display: grid;
   grid-template-columns: 120px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 10px;
-  align-items: stretch;
-  background: rgba(255, 255, 255, 0.96);
-  border: 1px solid #e4e6f2;
-  border-radius: 20px;
-  box-shadow: 0 18px 48px rgba(18, 28, 48, 0.22);
-  padding: 10px;
-  cursor: grab;
-  backdrop-filter: blur(8px);
-  overflow: hidden;
 }
 .spirit-stage {
-  width: 120px;
-  height: 100%;
-  border-radius: 24px;
-  overflow: hidden;
-  background: transparent;
-  align-self: stretch;
-}
-.spirit-stage .spirit-frame {
-  width: 100%;
-  height: 100%;
-}
-.spirit-stage .spirit-frame :deep(.spirit-clip) {
-  width: 100%;
-  height: 100%;
-  aspect-ratio: auto;
-  border-radius: 18px;
-}
-.spirit-side {
+  min-height: 0;
   min-width: 0;
-  min-height: 0;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  cursor: default;
-  overflow: hidden;
-}
-.spirit-side-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 8px;
-}
-.spirit-side-head strong {
-  display: block;
-  font-size: 13px;
-  color: #18263f;
-}
-.spirit-side-head small {
-  display: block;
-  margin-top: 2px;
-  font-size: 11px;
-  color: #6d7f8c;
-}
-.spirit-head-actions {
-  display: inline-flex;
-  gap: 6px;
-  flex: none;
-  align-items: center;
-}
-.icon-btn {
-  width: 28px;
-  height: 28px;
-  border: 1px solid #dce6e1;
-  border-radius: 8px;
-  background: #f5f7fb;
-  color: #456;
-  font-size: 13px;
-  line-height: 1;
-  cursor: pointer;
-  flex: none;
-}
-.icon-btn.play-btn {
-  width: auto;
-  min-width: 40px;
-  padding: 0 8px;
-  font-size: 12px;
-  font-weight: 600;
-}
-.icon-btn:hover {
-  background: #eef0ff;
-  color: #5448b8;
-}
-.spirit-line {
-  background: #f3f5fb;
-  border-radius: 12px;
-  padding: 8px 10px;
-  font-size: 12px;
-  line-height: 1.45;
-  color: #2c4450;
-  flex: 0 0 auto;
-  height: 44px;
-  max-height: 44px;
-  overflow: hidden;
-  word-break: break-word;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-.spirit-line :deep(.md-p) {
-  margin: 0 0 4px;
-}
-.spirit-line :deep(.md-p:last-child) {
-  margin-bottom: 0;
-}
-.spirit-side textarea {
   width: 100%;
-  flex: 0 0 auto;
-  border: 1px solid #d5e0db;
+  max-height: 100%;
+  aspect-ratio: 5 / 8;
+  align-self: center;
   border-radius: 10px;
-  padding: 7px 9px;
-  font: inherit;
-  font-size: 12px;
-  resize: none;
-  background: #fafcfb;
-  color: #18263f;
-  cursor: text;
 }
-.spirit-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-}
-.btn {
-  border: 0;
-  border-radius: 10px;
-  padding: 7px 10px;
-  background: #18263f;
-  color: #fff;
-  font-size: 12px;
-  font-weight: 750;
-  cursor: pointer;
-  text-align: left;
-}
-.btn.ghost {
-  background: #eef0ff;
-  color: #5448b8;
-}
-.btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.err {
-  margin: 0;
-  color: #b95f51;
-  font-size: 12px;
-}
-
-@media (max-width: 720px) {
-  .spirit-dock {
-    width: 96px;
-    height: 170px;
-  }
-  .spirit-panel {
-    width: min(320px, calc(100vw - 16px));
-    height: 260px;
-    max-height: min(260px, calc(100vh - 16px));
-    grid-template-columns: 100px minmax(0, 1fr);
-    gap: 8px;
-    padding: 8px;
-  }
-  .spirit-stage {
-    width: 100px;
-  }
-}
-
-@media (max-height: 640px) {
-  .spirit-line {
-    min-height: 36px;
-    max-height: 56px;
-  }
-  .spirit-actions {
-    gap: 4px;
-  }
-  .btn {
-    padding: 6px 9px;
-  }
+.spirit-side { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; cursor: default; overflow-y: auto; padding: 4px; }
+.spirit-side-head, .spirit-head-actions { display: flex; align-items: center; gap: 4px; }
+.spirit-side-head { justify-content: space-between; }
+.spirit-side-head strong { display: block; font-size: .9375rem; }
+.spirit-side-head small { display: block; color: var(--ok); font-size: .75rem; }
+button { flex: none; border: 0; border-radius: var(--radius); min-height: var(--tool); font-size: .875rem; font-weight: 600; color: var(--primary); background: var(--surface); }
+button:focus-visible, .spirit-side textarea:focus-visible { outline-offset: 0; }
+.icon-btn { width: var(--tool); line-height: 1; color: var(--text); font-size: 1.125rem; background: var(--bg); }
+.icon-btn.play-btn { width: auto; min-width: 48px; font-size: .875rem; }
+.spirit-line { flex: 1; min-height: 48px; padding: 6px 8px; border-top: 1px solid var(--border); font-size: .875rem; line-height: 1.55; overflow-y: auto; overflow-wrap: anywhere; color: var(--text); }
+.spirit-line :deep(.md-p) { margin: 0; }
+.spirit-side textarea { flex: none; width: 100%; font-size: 1rem; line-height: 1.4; padding: 4px 8px; resize: none; border: 1px solid var(--control-line); border-radius: var(--radius); background: var(--surface); cursor: text; }
+.spirit-actions { display: grid; gap: 4px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.btn:not(.ghost) { grid-column: 1 / -1; background: var(--primary); color: #fff; }
+.btn:disabled { color: var(--muted); background: var(--disabled); }
+.err { margin: 0; color: var(--bad); font-size: .8125rem; }
+@media (hover: hover) and (pointer: fine) {
+  button:enabled:hover { color: white; background: var(--primary-hover); }
 }
 </style>

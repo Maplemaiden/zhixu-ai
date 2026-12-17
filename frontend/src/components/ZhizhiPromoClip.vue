@@ -95,15 +95,17 @@ defineExpose({ stopClip, replay: tryPlay });
 
 <template>
   <div class="zhizhi-promo" :class="[`is-${variant}`, { done: finished, 'needs-tap': needsTap }]">
-    <video
-      ref="videoEl"
-      class="zhizhi-video"
-      :src="videoSrc"
-      poster="/avatar/zhizhi-q-g01a-poster.png"
-      playsinline
-      preload="auto"
-      @ended="freezeLastFrame"
-    />
+    <div class="zhizhi-frame">
+      <video
+        ref="videoEl"
+        class="zhizhi-video"
+        :src="videoSrc"
+        poster="/avatar/idle/gen-open.webp"
+        playsinline
+        preload="auto"
+        @ended="freezeLastFrame"
+      />
+    </div>
     <button
       v-if="needsTap"
       class="zhizhi-tap"
@@ -118,64 +120,54 @@ defineExpose({ stopClip, replay: tryPlay });
 </template>
 
 <style scoped>
-.zhizhi-promo {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  overflow: hidden;
-  isolation: isolate;
-}
+.zhizhi-promo { position: relative; display: grid; place-items: center; width: 100%; height: 100%; }
+.zhizhi-frame { position: relative; overflow: hidden; border-radius: 12px; }
 .zhizhi-video {
-  display: block;
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
-  /* 半身构图：略偏上，保证脸在视窗中部偏上 */
   object-fit: cover;
-  object-position: center 18%;
-  background: transparent;
-  filter: drop-shadow(0 10px 18px rgba(32, 36, 58, 0.12));
+  object-position: center;
+  /* 消除圆整到设备像素后可能露出的透明细线。 */
+  transform: scale(1.006);
 }
-.is-home .zhizhi-video {
-  /* 略上移裁顶黑边，但保留完整发顶；勿再抬到露不出头发 */
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: -6%;
-  width: 100%;
-  height: 116%;
-  object-fit: cover;
-  object-position: center 12%;
-  transform: none;
-}
-.zhizhi-caption {
-  margin: 6px 0 0;
-  font-size: 12px;
-  font-weight: 650;
-  color: #5f6781;
-}
+.zhizhi-caption { margin: 8px 0 0; font-size: .875rem; color: var(--muted); }
 .zhizhi-tap {
   position: absolute;
   left: 50%;
-  bottom: 10px;
+  bottom: 0;
   transform: translateX(-50%);
-  z-index: 2;
-  min-height: 34px;
-  padding: 0 12px;
-  border: 1px solid #d8d2f5;
-  border-radius: 999px;
-  background: #fff;
-  color: #5448b8;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 680;
-  cursor: pointer;
-  box-shadow: 0 6px 16px rgba(32, 36, 58, 0.1);
+  min-height: 44px;
+  padding-inline: 6px;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--primary);
+  font-size: .875rem;
+  font-weight: 650;
+  max-width: 100%;
   white-space: nowrap;
 }
-.zhizhi-tap:hover {
-  background: #f5f3ff;
+/* G01 有效画面为 1080 × 1620，2:3 居中取景正好避开上下各 72px 的透明带。 */
+.zhizhi-promo.is-home {
+  --frame-height: var(--short-clip, var(--portrait-h));
+  height: auto;
+  min-height: var(--portrait-h);
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  row-gap: 8px;
+}
+.is-home .zhizhi-frame {
+  width: min(100%, calc(var(--frame-height) * 2 / 3));
+  aspect-ratio: 2 / 3;
+}
+.is-home.needs-tap .zhizhi-frame {
+  width: min(100%, calc(var(--poster-h) * 9 / 16));
+  aspect-ratio: 9 / 16;
+}
+.is-home .zhizhi-tap { position: static; transform: none; white-space: normal; overflow-wrap: anywhere; }
+@media (hover: hover) and (pointer: fine) {
+  .zhizhi-tap:hover { background: var(--primary-soft); }
 }
 </style>

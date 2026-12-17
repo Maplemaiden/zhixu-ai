@@ -284,7 +284,7 @@ function drawCover(ctx, img) {
     dw = cw;
     dh = cw / ir;
     dx = 0;
-    dy = 0;
+    dy = (ch - dh) / 2;
   }
   ctx.drawImage(img, dx, dy, dw, dh);
 }
@@ -419,40 +419,38 @@ defineExpose({
       },
     ]"
   >
-    <div class="spirit-clip-zoom">
-      <img
-        class="spirit-clip-media idle-rest"
-        :class="{ hidden: !shownIdle }"
-        :src="IDLE_OPEN"
-        alt=""
-        draggable="false"
-      />
-      <canvas
-        ref="canvasEl"
-        class="spirit-clip-media idle-canvas"
-        :class="{ hidden: !shownIdle || !idleReady }"
-      />
-      <img
-        class="spirit-clip-media reading-still"
-        :class="{ hidden: !shownReading }"
-        :src="poster"
-        alt=""
-        draggable="false"
-      />
-      <video
-        v-if="hasSrc"
-        :key="src"
-        ref="videoEl"
-        class="spirit-clip-media"
-        :class="{ hidden: !shownVideo }"
-        :src="src"
-        playsinline
-        preload="auto"
-        :muted="muted"
-        @ended="freezeLastFrame"
-        @error="failed = true; emit('error'); emitEnded({ blocked: true })"
-      />
-    </div>
+    <img
+      class="spirit-clip-media idle-rest"
+      :class="{ hidden: !shownIdle }"
+      :src="IDLE_OPEN"
+      alt=""
+      draggable="false"
+    />
+    <canvas
+      ref="canvasEl"
+      class="spirit-clip-media idle-canvas"
+      :class="{ hidden: !shownIdle || !idleReady }"
+    />
+    <img
+      class="spirit-clip-media reading-still"
+      :class="{ hidden: !shownReading }"
+      :src="poster"
+      alt=""
+      draggable="false"
+    />
+    <video
+      v-if="hasSrc"
+      :key="src"
+      ref="videoEl"
+      class="spirit-clip-media"
+      :class="{ hidden: !shownVideo }"
+      :src="src"
+      playsinline
+      preload="auto"
+      :muted="muted"
+      @ended="freezeLastFrame"
+      @error="failed = true; emit('error'); emitEnded({ blocked: true })"
+    />
     <div class="spirit-wipe" :class="wipe ? `is-${wipe}` : ''" aria-hidden="true">
       <div class="spirit-wipe-sheet" />
     </div>
@@ -464,22 +462,10 @@ defineExpose({
   position: relative;
   width: 100%;
   height: 100%;
-  aspect-ratio: 9 / 16;
+  aspect-ratio: 5 / 8;
   border-radius: inherit;
   overflow: hidden;
-  background: linear-gradient(180deg, #e8d7f4 0%, #d9c4ec 100%);
-}
-.is-panel.spirit-clip {
-  aspect-ratio: auto;
-}
-.spirit-clip-zoom {
-  position: absolute;
-  inset: 0;
-  transform: scale(1.22);
-  transform-origin: center top;
-}
-.is-dock .spirit-clip-zoom {
-  transform: scale(1.2);
+  background: var(--surface);
 }
 .spirit-clip-media {
   position: absolute;
@@ -488,10 +474,18 @@ defineExpose({
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: center top;
+  object-position: center;
   pointer-events: none;
   user-select: none;
   background: transparent;
+}
+/* 口播原片 1764px 高，去掉各 72px 透明带后剩 1620px。
+   仅对视频调整显示高度，待机图、读书图和眨眼画布保留自身比例。 */
+video.spirit-clip-media {
+  top: 50%;
+  height: calc(100% * 1764 / 1620 + 1px);
+  transform: translateY(-50%);
+  object-position: 75% center;
 }
 .idle-canvas {
   z-index: 1;
@@ -515,29 +509,11 @@ defineExpose({
   position: absolute;
   inset: -2px;
   transform: translateX(104%);
-  background:
-    linear-gradient(165deg, #f6eefc 0%, #e7d6f5 46%, #d5c0ea 100%);
-  box-shadow: -14px 0 28px rgba(72, 48, 120, 0.2);
+  background: var(--surface);
+}
+/* 回到起点时不再反向扫过画面，防止播完后残留白条。 */
+.spirit-wipe:is(.is-in, .is-out) .spirit-wipe-sheet {
   transition: transform 0.36s cubic-bezier(0.4, 0.05, 0.2, 1);
-}
-.spirit-wipe-sheet::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 14px;
-  background: linear-gradient(90deg, rgba(255, 255, 255, 0.72), transparent);
-}
-.spirit-wipe-sheet::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 10%;
-  bottom: 10%;
-  width: 2px;
-  border-radius: 2px;
-  background: rgba(155, 122, 216, 0.42);
 }
 .spirit-wipe.is-in .spirit-wipe-sheet {
   transform: translateX(0);
@@ -551,7 +527,7 @@ defineExpose({
   transform: translateX(104%);
 }
 @media (prefers-reduced-motion: reduce) {
-  .spirit-wipe-sheet {
+  .spirit-wipe:is(.is-in, .is-out) .spirit-wipe-sheet {
     transition: none;
   }
 }

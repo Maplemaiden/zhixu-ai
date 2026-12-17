@@ -13,13 +13,14 @@ const props = defineProps({
 
 const emit = defineEmits(["open-topic"]);
 
-const ZOOM_MIN = 0.45;
+const ZOOM_MIN = 0.12;
 const ZOOM_MAX = 2.8;
 const ZOOM_STEP = 0.12;
 /** 初始尽量铺满视口，缩短半径后整图可放大看清字 */
 const FIT_RATIO = 0.96;
 
 const viewportRef = ref(null);
+const wideMap = ref(false);
 const zoom = ref(1);
 const fitZoom = ref(1);
 const panX = ref(0);
@@ -63,16 +64,18 @@ function wrapLines(text, maxChars) {
 
 function measure(text, level) {
   // 字号偏大：靠缩短半径让整图仍能塞进视口
-  const maxChars = level === 0 ? 7 : level === 1 ? 8 : 7;
+  const maxChars = level === 0 ? 7 : 9;
   const fontSize = level === 0 ? 20 : level === 1 ? 16 : 14;
   const charW = level === 0 ? 20 : level === 1 ? 16.5 : 14.5;
   const lineH = level === 0 ? 26 : level === 1 ? 22 : 19;
   const padY = level === 0 ? 18 : level === 1 ? 14 : 10;
   const padX = level === 0 ? 40 : level === 1 ? 30 : 22;
-  const lines = wrapLines(text, maxChars);
+  const lines = level === 1
+    ? text.split(/\s*·\s*/).flatMap((part) => wrapLines(part, maxChars))
+    : wrapLines(text, maxChars);
   const longest = lines.reduce((m, l) => Math.max(m, l.length), 1);
   const minW = level === 0 ? 156 : level === 1 ? 128 : 100;
-  const maxW = level === 0 ? 220 : level === 1 ? 176 : 140;
+  const maxW = level === 0 ? 220 : level === 1 ? 180 : 156;
   const w = Math.min(maxW, Math.max(minW, Math.ceil(longest * charW + padX)));
   const h = padY * 2 + Math.max(1, lines.length) * lineH;
   return { lines, w, h, lineH, fontSize };
@@ -87,6 +90,12 @@ function buildGraph() {
   // 讲次环适中；大纲再外扩，并在扇区内拉开
   const rChapter = Math.max(220, 158 + n * 12);
   const rOutline = rChapter + 148;
+  // 宽画布把环展开成椭圆，只改变节点位置，不拉伸字或边框。
+  const wide = wideMap.value;
+  const chapterX = wide ? rChapter * 1.5 : rChapter * 1.25;
+  const chapterY = wide ? rChapter * 0.72 : rChapter;
+  const outlineX = wide ? rOutline * 1.65 : rOutline * 1.3;
+  const outlineY = wide ? rOutline * 0.78 : rOutline * 1.05;
 
   const nodes = [];
   const edges = [];
@@ -105,20 +114,10 @@ function buildGraph() {
   lectures.forEach((lec, i) => {
     const angle = -Math.PI / 2 + (2 * Math.PI * i) / n;
     const chId = `ch:${lec.topicId}`;
-    // 大字号下标题更短：优先「第N讲」+ 短主题
-    const full = String(lec.chapterTitle || lec.title || `第${i + 1}讲`);
-    let chText = full;
-    const parts = full.split(/\s*·\s*/);
-    if (parts.length >= 2) {
-      const theme = parts.slice(1).join("·");
-      const shortTheme = theme.length > 6 ? `${theme.slice(0, 6)}…` : theme;
-      chText = `${parts[0]} · ${shortTheme}`;
-    } else if (full.length > 12) {
-      chText = `${full.slice(0, 11)}…`;
-    }
+    const chText = String(lec.chapterTitle || lec.title || `第${i + 1}讲`);
     const m = measure(chText, 1);
-    const x = cx + rChapter * Math.cos(angle);
-    const y = cy + rChapter * Math.sin(angle);
+    const x = cx + chapterX * Math.cos(angle);
+    const y = cy + chapterY * Math.sin(angle);
     nodes.push({
       id: chId,
       level: 1,
@@ -137,23 +136,20 @@ function buildGraph() {
     const outline = Array.isArray(lec.outline) ? lec.outline : [];
     const count = outline.length;
     if (!count) return;
-    // 扇区加宽；多子节点时交错半径，减少贴脸遮挡
-    const spread = Math.min(0.78, 0.22 + count * 0.11);
+    // 不让相邻两讲的知识点越过各自扇区的中线。
+    const spread = Math.min((2 * Math.PI) / n, 0.12 + count * 0.1);
     outline.forEach((item, j) => {
       const t = count === 1 ? 0.5 : j / (count - 1);
       const a = angle - spread / 2 + spread * t;
       const oid = `out:${lec.topicId}:${j}`;
       const label = String(item || "");
-      const shortOut = label.length > 12 ? `${label.slice(0, 11)}…` : label;
-      const om = measure(shortOut, 2);
-      const radialBump = count <= 2 ? 0 : (j % 2 === 0 ? -18 : 28);
-      const rr = rOutline + radialBump;
-      const ox = cx + rr * Math.cos(a);
-      const oy = cy + rr * Math.sin(a);
+      const om = measure(label, 2);
+      const ox = cx + outlineX * Math.cos(a);
+      const oy = cy + outlineY * Math.sin(a);
       nodes.push({
         id: oid,
         level: 2,
-        text: shortOut,
+        text: label,
         topicId: lec.topicId,
         outlineIndex: j,
         parentId: chId,
@@ -165,8 +161,7 @@ function buildGraph() {
     });
   });
 
-  // 碰撞分离：把仍重叠的知识点框推开
-  separateOverlapping(nodes.filter((n) => n.level === 2), 12);
+  placeOutlines(nodes, 12);
 
   let minX = Infinity;
   let minY = Infinity;
@@ -178,7 +173,7 @@ function buildGraph() {
     minY = Math.min(minY, node.y - node.h / 2);
     maxY = Math.max(maxY, node.y + node.h / 2);
   }
-  const pad = 48;
+  const pad = 16;
   const width = Math.ceil(maxX - minX + pad * 2);
   const height = Math.ceil(maxY - minY + pad * 2);
   const ox = pad - minX;
@@ -191,32 +186,35 @@ function buildGraph() {
   return { nodes, edges, width, height };
 }
 
-/** 矩形粗碰撞：沿中心连线推开，直到大致不重叠 */
-function separateOverlapping(items, gap = 10) {
-  for (let iter = 0; iter < 10; iter++) {
-    let moved = false;
-    for (let i = 0; i < items.length; i++) {
-      for (let j = i + 1; j < items.length; j++) {
-        const a = items[i];
-        const b = items[j];
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const minW = (a.w + b.w) / 2 + gap;
-        const minH = (a.h + b.h) / 2 + gap;
-        if (Math.abs(dx) >= minW || Math.abs(dy) >= minH) continue;
-        const dist = Math.hypot(dx, dy) || 0.01;
-        const overlap = Math.min(minW - Math.abs(dx), minH - Math.abs(dy));
-        const push = overlap / 2 + 1.5;
-        const nx = dx / dist;
-        const ny = dy / dist;
-        a.x -= nx * push;
-        a.y -= ny * push;
-        b.x += nx * push;
-        b.y += ny * push;
-        moved = true;
+/** 固定中心和讲次，在已放置矩形的边缘找离原位置最近的空位。 */
+function placeOutlines(nodes, gap) {
+  const placed = nodes.filter((node) => node.level !== 2);
+  for (const node of nodes.filter((item) => item.level === 2)) {
+    // 障碍区包含当前节点的半宽、半高和安全间距，边界可取。
+    const obstacles = placed.map((other) => {
+      const dx = (node.w + other.w) / 2 + gap;
+      const dy = (node.h + other.h) / 2 + gap;
+      return { left: other.x - dx, right: other.x + dx, top: other.y - dy, bottom: other.y + dy };
+    });
+    const blocked = (x, y) => obstacles.some((r) =>
+      x > r.left && x < r.right && y > r.top && y < r.bottom
+    );
+    if (blocked(node.x, node.y)) {
+      const xs = [node.x, ...obstacles.flatMap((r) => [r.left, r.right])];
+      const ys = [node.y, ...obstacles.flatMap((r) => [r.top, r.bottom])];
+      let best = Infinity;
+      const origin = { x: node.x, y: node.y };
+      for (const x of xs) {
+        for (const y of ys) {
+          const distance = (x - origin.x) ** 2 + (y - origin.y) ** 2;
+          if (distance >= best || blocked(x, y)) continue;
+          best = distance;
+          node.x = x;
+          node.y = y;
+        }
       }
     }
-    if (!moved) break;
+    placed.push(node);
   }
 }
 
@@ -281,7 +279,7 @@ function computeFitZoom() {
   const el = viewportRef.value;
   const { width, height } = graph.value;
   if (!el || width <= 0 || height <= 0) return 1;
-  const availW = Math.max(180, el.clientWidth - 16);
+  const availW = Math.max(1, el.clientWidth - 16);
   const availH = Math.max(180, el.clientHeight - 16);
   return clampZoom(Math.min((availW * FIT_RATIO) / width, (availH * FIT_RATIO) / height));
 }
@@ -402,9 +400,15 @@ function scheduleFit(times = 2) {
 let ro = null;
 onMounted(() => {
   // 等卡片布局出高度后再适配，避免初始偏上/偏小
+  const updateShape = () => {
+    const el = viewportRef.value;
+    if (el) wideMap.value = el.clientWidth > el.clientHeight * 1.45;
+  };
+  updateShape();
   scheduleFit(3);
   if (typeof ResizeObserver !== "undefined" && viewportRef.value) {
     ro = new ResizeObserver(() => {
+      updateShape();
       const next = computeFitZoom();
       const atFit = Math.abs(zoom.value - fitZoom.value) < 0.08;
       fitZoom.value = next;
@@ -462,12 +466,6 @@ watch(
           transformOrigin: '0 0',
         }"
       >
-        <defs>
-          <filter id="mm-shadow" x="-20%" y="-20%" width="140%" height="140%">
-            <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#2a2150" flood-opacity="0.12" />
-          </filter>
-        </defs>
-
         <g class="mm-edges">
           <path
             v-for="e in graph.edges"
@@ -507,9 +505,8 @@ watch(
             :y="-n.h / 2"
             :width="n.w"
             :height="n.h"
-            rx="14"
-            ry="14"
-            filter="url(#mm-shadow)"
+            rx="4"
+            ry="4"
           />
           <text
             v-for="(line, li) in n.lines"
@@ -563,224 +560,86 @@ watch(
 </template>
 
 <style scoped>
-.course-mm {
+.course-mm { display: flex; flex-direction: column; min-width: 0; gap: 12px; }
+.course-mm-toolbar, .course-mm-sel, .course-mm-tools, .course-mm-legend, .sel-actions {
+  min-width: 0;
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-height: 520px;
-}
-.course-mm-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
   flex-wrap: wrap;
-}
-.course-mm-legend {
-  display: flex;
   gap: 8px;
-  flex-wrap: wrap;
-}
-.course-mm-legend .lg {
-  font-size: 11px;
-  font-weight: 700;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-}
-.course-mm-legend .root {
-  background: #2f2748;
-  color: #fff;
-}
-.course-mm-legend .ch {
-  background: #eee9ff;
-  color: #514199;
-  border-color: #ddd4ff;
-}
-.course-mm-legend .out {
-  background: #f4f6fb;
-  color: #5a6280;
-  border-color: #e4e8f2;
-}
-.course-mm-tools {
-  display: flex;
-  gap: 6px;
   align-items: center;
 }
-.mm-tool {
-  min-width: 36px;
-  height: 34px;
-  padding: 0 10px;
-  border-radius: 10px;
-  border: 1px solid var(--border, #e4e8f2);
-  background: #fff;
-  color: #4a5168;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
+.course-mm-toolbar, .course-mm-sel { justify-content: space-between; }
+.lg { font-size: .875rem; font-weight: 500; color: var(--text); padding-block: 4px; }
+.lg + .lg { margin-left: 10px; }
+.lg.root { color: var(--ink); font-weight: 700; }
+.lg.ch { color: var(--primary); font-weight: 650; }
+.mm-tool, .mm-action {
+  min-height: var(--tool);
+  min-width: var(--tool);
+  padding: 4px 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--control-line);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  font-size: .875rem;
 }
-.mm-tool:hover {
-  background: #f6f7fb;
-}
-.mm-pct {
-  min-width: 58px;
-}
+.mm-tool:first-child, .mm-tool:nth-child(3) { font-size: 1.125rem; }
+.mm-pct { min-width: 64px; }
+.mm-action { min-height: var(--hit); }
+.mm-action-primary { color: white; background: var(--primary); border-color: transparent; }
+/* 平移和缩放只属于画布；保留 JS 计算的 SVG 本征宽高与原点。 */
 .course-mm-viewport {
   position: relative;
-  height: min(62vh, 640px);
-  min-height: 420px;
-  border-radius: 16px;
-  border: 1px solid var(--border, #e4e8f2);
-  background:
-    radial-gradient(1200px 480px at 50% 40%, #f7f4ff 0%, transparent 55%),
-    linear-gradient(180deg, #fbfcff 0%, #f3f5fb 100%);
+  min-width: 0;
+  height: clamp(400px, 58dvh, 640px);
   overflow: hidden;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
   cursor: grab;
   touch-action: none;
 }
-.course-mm-viewport:active {
-  cursor: grabbing;
+.course-mm-viewport:active { cursor: grabbing; }
+.course-mm-svg { display: block; overflow: visible; }
+.mm-edge { stroke: var(--control-line); stroke-width: 1.8; transition: opacity .14s, stroke .14s; }
+.mm-edge.lv-root { stroke: var(--muted); stroke-width: 2.25; }
+.mm-edge.active { stroke: var(--primary); stroke-width: 3; }
+.mm-edge.dim { stroke-width: 1.4; }
+.mm-node { cursor: pointer; }
+.mm-node rect { stroke-width: 1.5; transition: stroke .14s, fill .14s; }
+.mm-node text { font-family: inherit; font-weight: 650; pointer-events: none; user-select: none; }
+.mm-node.lv-0 rect { fill: var(--rail); stroke: var(--rail); }
+.mm-node.lv-0 text { fill: white; }
+.mm-node.lv-1 rect { fill: var(--primary-soft); stroke: var(--control-line); }
+.mm-node.lv-1 text { fill: var(--primary-down); }
+.mm-node.lv-2 rect { fill: var(--surface); stroke: var(--control-line); }
+.mm-node.lv-2 text { fill: var(--ink); font-weight: 500; }
+.mm-node.neighbor rect { stroke: var(--primary); }
+.mm-node.selected rect { stroke: var(--primary-hover); stroke-width: 4; stroke-dasharray: 8 3; }
+.course-mm-sel { padding-block: 12px; border-bottom: 1px solid var(--border); }
+.sel-main { min-width: 0; display: grid; gap: 4px; }
+.sel-main b { color: var(--ink); line-height: 1.5; }
+.tiny { font-size: .875rem; color: var(--muted); line-height: 1.55; margin: 0; }
+@media (hover: hover) and (pointer: fine) {
+  button:hover { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+  .mm-action-primary:hover { color: #fff; background: var(--primary-hover); }
+  .mm-node.hovered rect { stroke: var(--primary); stroke-width: 3; }
 }
-.course-mm-svg {
-  display: block;
-  overflow: visible;
+@media (max-width: 720px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  .course-mm-viewport { height: clamp(230px, 52dvh, 480px); }
 }
-.mm-edge {
-  stroke: #c8c3de;
-  stroke-width: 1.6;
-  opacity: 0.55;
-  transition: opacity 0.15s ease, stroke 0.15s ease, stroke-width 0.15s ease;
+@media (forced-colors: active) {
+  .mm-node:is(.lv-0, .lv-1, .lv-2) rect { fill: Canvas; stroke: CanvasText; }
+  .mm-edge { stroke: CanvasText; }
+  .mm-node:is(.lv-0, .lv-1, .lv-2) text { fill: CanvasText; }
+  .mm-node.selected rect, .mm-edge.active { stroke: Highlight !important; }
 }
-.mm-edge.lv-root {
-  stroke: #a99be0;
-  stroke-width: 2;
-  opacity: 0.7;
-}
-.mm-edge.active {
-  stroke: #6b5ad8;
-  stroke-width: 2.4;
-  opacity: 1;
-}
-.mm-edge.dim {
-  opacity: 0.16;
-}
-.mm-node {
-  cursor: pointer;
-}
-.mm-node rect {
-  stroke-width: 1.5;
-  transition: transform 0.15s ease, fill 0.15s ease, stroke 0.15s ease;
-}
-.mm-node text {
-  font-family: inherit;
-  font-weight: 750;
-  pointer-events: none;
-  user-select: none;
-}
-.mm-node.lv-0 rect {
-  fill: #2f2748;
-  stroke: #1f1a33;
-}
-.mm-node.lv-0 text {
-  fill: #fff;
-}
-.mm-node.lv-1 rect {
-  fill: #f3efff;
-  stroke: #c7baf5;
-}
-.mm-node.lv-1 text {
-  fill: #3f3478;
-}
-.mm-node.lv-2 rect {
-  fill: #fff;
-  stroke: #d7dce8;
-}
-.mm-node.lv-2 text {
-  fill: #4e5670;
-  font-weight: 650;
-}
-.mm-node.hovered rect,
-.mm-node.selected rect {
-  stroke: #6b5ad8;
-  stroke-width: 2.2;
-}
-.mm-node.neighbor rect {
-  stroke: #9b8ce0;
-}
-.mm-node.jumpable:hover {
-  filter: brightness(1.02);
-}
-.course-mm-footer {
-  min-height: 52px;
-}
-.course-mm-sel {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: #f7f5ff;
-  border: 1px solid #ebe6ff;
-}
-.sel-main {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.sel-main b {
-  font-size: 14px;
-  color: #2f2748;
-}
-.sel-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  align-items: center;
-}
-.mm-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 34px;
-  padding: 7px 14px;
-  border-radius: 10px;
-  border: 1px solid #ddd4ff;
-  background: #fff;
-  color: #514199;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 750;
-  cursor: pointer;
-  box-shadow: none;
-}
-.mm-action:hover {
-  background: #f3efff;
-}
-.mm-action-primary {
-  background: #514199;
-  border-color: #514199;
-  color: #fff;
-}
-.mm-action-primary:hover {
-  background: #43358a;
-  border-color: #43358a;
-  color: #fff;
-}
-.mm-hint {
-  margin: 0;
-  color: #8a90a6;
-}
-@media (max-width: 720px) {
-  .course-mm {
-    min-height: 0;
-  }
-  .course-mm-viewport {
-    height: min(58vh, 480px);
-    min-height: 320px;
+
+@media (min-width: 1441px) and (min-height: 850px) and (pointer: fine) {
+  @container review (min-width: 1360px) {
+    .course-mm { gap: 10px; }
+    .course-mm-viewport { height: clamp(605px, 65dvh, 690px); }
   }
 }
 </style>

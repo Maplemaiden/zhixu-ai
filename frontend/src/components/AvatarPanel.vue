@@ -33,7 +33,7 @@ defineExpose({
     </div>
 
     <div class="avatar-status">
-      <div><span class="online-dot" />知知 · 在线</div>
+      <div>知知 · 在线</div>
       <span class="tiny">{{ sectionLabel || (speaking ? (paused ? "已暂停" : "讲解中") : "待命") }}</span>
     </div>
 
@@ -68,163 +68,91 @@ defineExpose({
 </template>
 
 <style scoped>
-.card {
-  background: #fff;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
-}
 .avatar-panel {
-  padding: 17px;
-}
-.avatar-scene {
-  height: 240px;
-  background: radial-gradient(circle at 50% 35%, #f1edff 0%, #e8e7ff 54%, #dcdafa 100%);
-  border: 1px solid #e8e4ff;
-  border-radius: 19px;
-  position: relative;
-  overflow: hidden;
+  min-width: 0;
   display: grid;
-  place-items: center;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
 }
-.avatar-panel.compact .avatar-scene {
-  height: 220px;
+.avatar-scene { min-width: 0; --portrait-h: 460px; --poster-h: 348px; }
+.avatar-status, .player, .player-buttons, .player-sub { display: flex; align-items: center; gap: 6px; }
+.avatar-status { order: -1; justify-content: space-between; flex-wrap: wrap; color: var(--ink); font-size: 1.125rem; line-height: 1.45; font-weight: 650; }
+.tiny, .player-sub { font-size: .8125rem; color: var(--muted); font-weight: 500; }
+.player { flex-wrap: wrap; gap: 4px 8px; padding-top: 4px; justify-content: center; }
+.player-btn, .link { min-height: var(--hit); min-width: var(--hit); border: 0; background: var(--surface); border-radius: var(--radius); color: var(--primary); }
+.player-sub { width: 100%; justify-content: space-between; flex-wrap: wrap; }
+.player-buttons { min-width: 0; flex-wrap: wrap; justify-content: center; }
+.player-btn { font-size: 1.375rem; line-height: 1; padding-inline: 2px; }
+.player-btn.main { color: var(--primary); border: 1px solid var(--control-line); font-size: .9375rem; }
+.link { background: transparent; font-size: .875rem; }
+.speechbubble { min-width: 0; color: var(--text); font-size: .9375rem; line-height: 1.6; text-wrap: pretty; }
+.speechbubble :deep(.md-p) { margin: 0; }
+@media (hover: hover) and (pointer: fine) {
+  .player-btn:hover, .link:hover { background: var(--primary-hover); color: #fff; }
 }
-.avatar-status {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin: 14px 0 4px;
-  font-size: 13px;
-  font-weight: 700;
+@media (min-width: 1320px) and (min-height: 800px) and (pointer: fine) {
+  @container page (min-width: 1000px) {
+    .avatar-panel { justify-items: center; }
+    .avatar-scene { inline-size: 100%; }
+    .avatar-status { order: 0; justify-content: center; column-gap: 12px; }
+    .player { inline-size: 100%; }
+    .player-sub { justify-content: center; column-gap: 12px; }
+    .speechbubble { inline-size: 100%; }
+    .avatar-scene {
+      --portrait-h: calc(460px + 4.6 * var(--home-rise));
+      --poster-h: calc(348px + 3.6 * var(--home-rise));
+    }
+    .speechbubble {
+      border-top: 1px solid var(--border);
+      padding-top: calc(.45 * var(--home-rise));
+      font-size: 1rem;
+    }
+    .speechbubble :deep(.md-p) {
+      max-inline-size: 16.5em;
+      margin-inline: auto;
+      text-align: center;
+    }
+  }
 }
-.online-dot {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  background: #24b88b;
-  border-radius: 50%;
-  margin-right: 6px;
+@container page (width < 940px) {
+  .avatar-scene { --portrait-h: 370px; --poster-h: 310px; }
 }
-.tiny {
-  font-size: 11px;
-  color: var(--muted);
-  font-weight: 600;
+@container page (width < 748px) {
+  .avatar-panel {
+    grid-template-columns: minmax(0, min(46%, 212px)) minmax(0, 1fr);
+    grid-template-rows: repeat(3, auto);
+    gap: 8px 12px;
+  }
+  .avatar-scene {
+    grid-area: 1 / 1 / 4;
+    align-self: center;
+    --portrait-h: clamp(208px, 69cqi, 302px);
+    --poster-h: min(48cqi, 216px);
+  }
+  .avatar-status, .player, .speechbubble { grid-column: 2; }
+  .avatar-status { align-self: end; }
+  .player { align-self: center; gap: 2px; padding: 0; }
+  .player-sub { gap: 4px; }
+  .player-buttons { gap: 4px; }
+  .speechbubble { font-size: .875rem; }
 }
-.player {
-  padding: 14px;
-  background: #f7f7fc;
-  border-radius: 14px;
-  margin-top: 10px;
-}
-.player-buttons {
-  display: flex;
-  justify-content: center;
-  gap: 12px;
-  align-items: center;
-}
-.player-btn {
-  border: 0;
-  background: #fff;
-  border-radius: 10px;
-  width: 37px;
-  height: 37px;
-  color: #5c5e8b;
-}
-.player-btn.main {
-  background: var(--primary);
-  color: #fff;
-  width: 48px;
-  height: 48px;
-  border-radius: 14px;
-}
-/* 播放控件 hover —— 必须写在本组件内。
-   App.vue 的 <style scoped> 会编译成 .player-btn[data-v-App]:hover，
-   而这里的元素带的是 [data-v-AvatarPanel]，跨组件永不匹配（此前写错过两次）。 */
-.player-btn:hover:not(:disabled) {
-  background: #f0edff;
-  border-color: #d8cffd;
-  color: var(--primary);
-}
-.player-sub {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 10px;
-  font-size: 11px;
-  /* 原 #9397ae 在 #f7f7fc 上只有 2.70:1，提到 4.6:1 */
-  color: #626a85;
-}
-.link {
-  border: 0;
-  background: transparent;
-  color: var(--primary);
-}
-.speechbubble {
-  background: #fff;
-  border: 1px solid #ededf3;
-  padding: 13px 15px;
-  border-radius: 12px;
-  font-size: 12px;
-  /* 原 #777e96 在白底 4.03:1，提到 4.6:1 */
-  color: #646b85;
-  line-height: 1.7;
-  margin-top: 12px;
-  min-height: 64px;
-  word-break: break-word;
-}
-.speechbubble :deep(.md-p) {
-  margin: 0 0 6px;
-}
-.speechbubble :deep(.md-p:last-child) {
-  margin-bottom: 0;
-}
-.speechbubble :deep(.md-ul),
-.speechbubble :deep(.md-ol) {
-  margin: 4px 0;
-  padding-left: 1.2em;
-}
-.speechbubble :deep(.katex-display) {
-  margin: 6px 0;
-  overflow-x: auto;
+@media (max-width: 720px) and (max-height: 500px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  .avatar-scene { --portrait-h: 208px; --poster-h: 156px; --short-clip: 178px; }
 }
 
-.avatar-panel.compact {
-  padding: 12px;
-}
-.avatar-panel.compact .avatar-status {
-  margin: 8px 0 0;
-  font-size: 12px;
-}
-.avatar-panel.compact .player {
-  padding: 8px 10px;
-  margin-top: 6px;
-  border-radius: 10px;
-}
-.avatar-panel.compact .player-buttons {
-  gap: 8px;
-}
-.avatar-panel.compact .player-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  font-size: 13px;
-}
-.avatar-panel.compact .player-btn.main {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  font-size: 12px;
-}
-.avatar-panel.compact .player-sub {
-  margin-top: 6px;
-  font-size: 10px;
-}
-.avatar-panel.compact .speechbubble {
-  margin-top: 8px;
-  padding: 8px 10px;
-  min-height: 0;
-  line-height: 1.45;
-  font-size: 12px;
-  border-radius: 10px;
+/* 首页宽舞台：在右列内同轴居中，控件接在画面下方。 */
+@media (min-width: 1441px) and (min-height: 800px) and (pointer: fine) {
+  @container page (min-width: 1360px) {
+    .avatar-panel { inline-size: min(78%, 660px); margin-inline: auto; }
+    .avatar-scene {
+      inline-size: min(100%, 580px);
+      --poster-h: clamp(372px, min(52dvh, 100dvh - 430px), 525px);
+      --portrait-h: calc(var(--poster-h) + 132px);
+    }
+    .avatar-scene :deep(.zhizhi-promo.is-home.needs-tap) { align-content: end; }
+    .speechbubble { inline-size: min(100%, 440px); text-align: center; }
+    .speechbubble :deep(.md-p) { max-inline-size: none; }
+  }
 }
 </style>

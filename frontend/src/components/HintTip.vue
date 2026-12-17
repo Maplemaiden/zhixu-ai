@@ -13,50 +13,54 @@ defineProps({
 
 <style scoped>
 .hint-tip {
-  position: relative;
-  display: inline-flex;
+  font-family: var(--sans);
+  display: inline-grid;
+  width: var(--tool);
+  height: var(--tool);
+  flex: none;
   align-items: center;
-  margin-left: 4px;
+  justify-items: center;
   vertical-align: middle;
+  border-radius: var(--radius);
   cursor: help;
 }
 .hint-tip-mark {
-  width: 15px;
-  height: 15px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
-  border: 1px solid #c9cde0;
-  color: #7a8299;
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 13px;
+  border: 1px solid var(--control-line);
+  color: var(--muted);
+  font-size: .875rem;
+  font-weight: 650;
+  line-height: 20px;
   text-align: center;
-  background: #fff;
+  background: var(--surface);
 }
-.hint-tip:hover .hint-tip-mark,
-.hint-tip:focus-within .hint-tip-mark {
-  border-color: #8b7de8;
-  color: #4f42c2;
-}
+/* 标题为定位边界；即使图标在行尾，也不会把提示挤到页面外面。 */
 .hint-tip-pop {
   display: none;
   position: absolute;
-  left: 0;
-  top: calc(100% + 8px);
-  z-index: 80;
-  width: max-content;
-  max-width: 260px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: #2b3148;
+  inset: 100% auto auto 0;
+  z-index: 8;
+  width: min(100%, 320px);
+  max-height: 40dvh;
+  overflow-y: auto;
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  background: var(--rail);
   color: #fff;
-  font-size: 12px;
+  font-size: .875rem;
   font-weight: 500;
-  line-height: 1.55;
+  line-height: 1.65;
+  letter-spacing: normal;
   white-space: pre-line;
-  box-shadow: 0 8px 24px rgba(30, 34, 60, 0.18);
+  overflow-wrap: anywhere;
+  box-shadow: var(--shadow-float);
 }
-.hint-tip:hover .hint-tip-pop,
-.hint-tip:focus-within .hint-tip-pop {
-  display: block;
+.hint-tip:focus-within .hint-tip-pop { display: block; }
+.hint-tip:focus-within .hint-tip-mark { color: white; background: var(--primary); border-color: var(--primary); }
+@media (hover: hover) and (pointer: fine) {
+  .hint-tip:hover .hint-tip-mark { color: white; background: var(--primary); border-color: var(--primary); }
+  .hint-tip:hover .hint-tip-pop { display: block; }
 }
 </style>

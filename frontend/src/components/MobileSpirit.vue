@@ -169,7 +169,7 @@ onUnmounted(() => {
       :style="dockStyle" :class="{ dragging }" aria-label="展开知知" title="点按展开，可以拖动"
       @pointerdown="down" @pointermove="move" @pointerup="finish($event, true)"
       @pointercancel="finish($event)" @lostpointercapture="finish($event)" @click="expand">
-      <span class="mobile-spirit-face" aria-hidden="true"><i /><i /><b /></span>
+      <span class="mobile-spirit-face" aria-hidden="true">知知</span>
     </button>
     <dialog ref="dialog" class="mobile-spirit-dialog" :style="sheetStyle" aria-labelledby="mobile-spirit-heading"
       @cancel.prevent="close" @close="open = false" @click.self="close">
@@ -204,38 +204,37 @@ onUnmounted(() => {
 <style scoped>
 .mobile-spirit-dock {
   position: fixed; z-index: 35; width: 48px; height: 48px; padding: 0;
-  display: grid; place-items: center; border-radius: 50%; border: 1px solid #dcd4fa;
-  background: #eee9ff; box-shadow: 0 4px 14px #30205c33;
+  /* showModal 会将背景置为 inert。保留触发器的布局，close() 才能在 Vue 更新 v-show 前归还键盘焦点。 */
+  display: grid !important; place-items: center; border-radius: var(--radius); border: 1px solid var(--primary);
+  background: var(--surface); box-shadow: var(--shadow-float);
   touch-action: none; user-select: none; cursor: grab;
 }
+.mobile-spirit-dock:has(+ .mobile-spirit-dialog[open]) { opacity: 0; pointer-events: none; }
 .mobile-spirit-dock.dragging { cursor: grabbing; }
 :global(body:has(.anno-toolbar) .mobile-spirit-dock),
-:global(body:has(textarea:focus, input:is(:not([type]), [type='text'], [type='search'], [type='number'], [type='email'], [type='url'], [type='tel'], [type='password']):focus, [contenteditable]:not([contenteditable='false']):focus) .mobile-spirit-dock) { display: none !important; }
-.mobile-spirit-face { position: relative; width: 26px; height: 25px; border: 2px solid #343858; border-top-width: 6px; border-radius: 12px 12px 11px 11px; background: #ffe6d8; }
-.mobile-spirit-face i { position: absolute; top: 5px; left: 4px; background: #343858; width: 3px; height: 4px; border-radius: 3px; }
-.mobile-spirit-face i + i { left: auto; right: 4px; }
-.mobile-spirit-face b { position: absolute; bottom: 4px; left: 8px; width: 6px; height: 3px; border-radius: 0 0 6px 6px; background: #9c5057; }
+:global(body:has(textarea:not(#mobile-spirit-question):focus, input:is(:not([type]), [type='text'], [type='search'], [type='number'], [type='email'], [type='url'], [type='tel'], [type='password']):focus, [contenteditable]:not([contenteditable='false']):focus) .mobile-spirit-dock) { display: none !important; }
+.mobile-spirit-face { font-size: .9375rem; font-weight: 700; color: var(--primary); }
 .mobile-spirit-dialog:not([open]) { display: none; }
 .mobile-spirit-dialog[open] {
   position: fixed; right: auto; bottom: auto; max-width: none; max-height: none;
   display: flex; align-items: flex-end; justify-content: center; box-sizing: border-box;
-  margin: 0; padding: 0; border: 0; background: transparent; overflow: hidden; color: var(--ink, #242942);
+  margin: 0; padding: 0; border: 0; background: transparent; overflow: hidden; color: var(--ink);
 }
-.mobile-spirit-dialog::backdrop { background: #18263f66; }
-.mobile-spirit-sheet { box-sizing: border-box; width: min(100%, 520px); max-height: calc(100% - 16px); overflow: auto; overscroll-behavior: contain; padding: 14px 16px max(10px, env(safe-area-inset-bottom)); background: white; border: 1px solid #e7e5f2; border-radius: 20px 20px 0 0; }
+.mobile-spirit-dialog::backdrop { background: #22282066; }
+.mobile-spirit-sheet { box-sizing: border-box; width: min(100%, 520px); max-height: calc(100% - 16px); overflow: auto; overscroll-behavior: contain; padding: 14px 16px max(10px, env(safe-area-inset-bottom)); background: var(--surface); border: 1px solid var(--border); border-radius: 4px 4px 0 0; }
 .sheet-head, .sheet-actions, .sheet-input { display: flex; align-items: center; gap: 8px; }
 .sheet-head { justify-content: space-between; margin-bottom: 10px; }
 .sheet-head h2 { margin: 0; font-size: 18px; }
-.sheet-head p { margin: 2px 0 0; font-size: 13px; color: #5c6380; overflow-wrap: anywhere; }
-.sheet-btn { flex: none; min-height: 44px; padding: 6px 12px; border: 1px solid #ded8f5; border-radius: 10px; background: #f2edff; color: #514199; font: inherit; font-weight: 700; cursor: pointer; }
-.sheet-primary { background: #5d50c6; color: #fff; }
-.sheet-primary:disabled { opacity: .55; }
-.sheet-transcript { margin: 6px 0 10px; color: #4e5671; font-size: 14px; }
-.sheet-transcript summary { padding: 11px 0; cursor: pointer; }
-.sheet-form label { display: block; margin-bottom: 4px; font-weight: 750; }
-.sheet-input textarea { flex: 1; min-width: 0; border: 1px solid #dddbea; border-radius: 10px; padding: 8px; font: inherit; font-size: 16px; }
-.sheet-error { color: #a12837; }
-.sheet-reply { margin-top: 8px; padding: 8px; background: #f7f8fd; border-radius: 10px; overflow-wrap: anywhere; }
+.sheet-head p { margin: 2px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.sheet-btn { flex: none; min-height: 44px; padding: 6px 12px; border: 1px solid var(--control-line); border-radius: 4px; background: var(--surface); color: var(--primary); font: inherit; font-weight: 700; cursor: pointer; }
+.sheet-primary { background: var(--primary); color: #fff; }
+.sheet-primary:disabled { background: var(--disabled); color: var(--muted); }
+.sheet-transcript { margin: 6px 0 10px; color: var(--text); font-size: 14px; }
+.sheet-transcript summary { padding: 11px 0; min-height: 44px; cursor: pointer; }
+.sheet-form label { display: block; margin-bottom: 4px; font-weight: 650; }
+.sheet-input textarea { flex: 1; min-width: 0; border: 1px solid var(--control-line); border-radius: var(--radius); padding: 8px; font: inherit; font-size: 16px; }
+.sheet-error { color: var(--bad); }
+.sheet-reply { margin-top: 12px; padding: 12px; line-height: 1.7; background: var(--bg); border-radius: var(--radius); overflow-wrap: anywhere; }
 .sheet-reply :deep(.katex-display) { overflow-x: auto; }
-.sheet-hide { min-height: 44px; border: 0; padding: 0 4px; background: none; color: #5746a8; font: inherit; cursor: pointer; }
+.sheet-hide { min-height: 44px; border: 0; padding: 0 4px; background: none; color: var(--primary); font: inherit; cursor: pointer; }
 </style>

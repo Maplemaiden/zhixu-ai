@@ -297,6 +297,8 @@ watch(() => [props.sections, props.notes], paint, { deep: true });
           class="swatch"
           :class="[c.id, { active: color === c.id }]"
           :title="c.label"
+          :aria-label="c.label"
+          :aria-pressed="color === c.id"
           @click="color = c.id"
         />
       </div>
@@ -312,7 +314,7 @@ watch(() => [props.sections, props.notes], paint, { deep: true });
           {{ t }}
         </button>
       </div>
-      <input v-model="remark" class="remark" maxlength="120" placeholder="可选备注" />
+      <input v-model="remark" class="remark" aria-label="可选备注" maxlength="120" placeholder="可选备注" />
       <div class="actions">
         <button
           v-if="toolbar.editingId && deleteNote"
@@ -334,178 +336,78 @@ watch(() => [props.sections, props.notes], paint, { deep: true });
 </template>
 
 <style scoped>
-.reading-panel {
-  position: relative;
-}
-.anno-hint {
-  font-size: 12px;
-  color: #5f6781;
-  margin: 0 0 12px;
-}
-.linkish {
-  border: 0;
-  background: none;
-  color: #6658df;
-  cursor: pointer;
-  padding: 0;
-  margin-left: 6px;
-}
-.empty {
-  padding: 16px;
-  border-radius: 12px;
-  background: #f4f5fb;
-  color: #6b7290;
-  font-size: 14px;
-}
-.lesson-article {
-  margin: 14px 0 18px;
-  padding: 14px 16px;
-  border-radius: 14px;
-  background: #fbfbfd;
-  border: 1px solid #e8ebf5;
-}
-.lesson-article h4 {
-  margin: 0 0 10px;
-  font-size: 15px;
-  color: #24253b;
-}
-.lesson-md :deep(.katex-display) {
-  overflow-x: auto;
-  overflow-y: hidden;
-  padding: 6px 2px;
-  max-width: 100%;
-}
+.reading-panel { position: relative; min-width: 0; }
+.anno-hint, .empty { color: var(--muted); line-height: 1.65; font-size: .875rem; }
+.empty { padding: 16px; background: var(--bg); border-radius: var(--radius); }
+.linkish { min-height: var(--tool); border: 0; background: transparent; color: var(--primary); font-weight: 600; }
+.lesson-article { margin-block: 24px; }
+.lesson-article + .lesson-article { border-top: 1px solid var(--border); padding-top: 20px; }
+.lesson-article h4 { margin: 0 0 12px; font-size: 1.125rem; line-height: 1.6; }
+.lesson-md { font-size: 1.0625rem; line-height: 1.8; color: var(--text); overflow-wrap: anywhere; }
+.lesson-md :deep(.md-h) { margin: 20px 0 8px; color: var(--ink); font-size: 1.0625rem; font-weight: 650; }
+.lesson-md :deep(.md-p), .lesson-md :deep(.md-ul), .lesson-md :deep(.md-ol) { max-inline-size: 42em; margin: 0 0 12px; }
+.lesson-md :deep(.md-ul), .lesson-md :deep(.md-ol) { padding-left: 1.5em; }
+.lesson-md :deep(.md-p:has(.katex-display)) { max-inline-size: none; }
+.lesson-md :deep(.katex-display) { padding: 8px 2px; margin: 8px 0; }
+.lesson-md :deep(.katex) { overflow-wrap: normal; }
+
+/* 不在阅读区建立新的定位上下文或裁掉选区。坐标与脚本预留的 320 × 216 对齐。 */
 .anno-toolbar {
+  --focus: var(--mint);
   position: absolute;
+  z-index: 210;
   transform: translate(-50%, -100%);
-  z-index: 20;
-  max-height: 70vh;
-  overflow-y: auto;
-  user-select: none;
   width: min(320px, 90vw);
-  background: #24253b;
+  max-height: min(216px, 80dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  user-select: none;
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  box-shadow: var(--shadow-float);
+  background: var(--rail);
   color: #fff;
-  border-radius: 14px;
-  padding: 12px;
-  box-shadow: 0 12px 30px rgba(36, 37, 59, 0.28);
 }
-.anno-toolbar.flip {
-  transform: translate(-50%, 0);
+.anno-toolbar.flip { transform: translate(-50%, 0); }
+.quote { color: var(--rail-text); font-size: .8125rem; line-height: 1.5; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; margin-bottom: 4px; }
+.row, .actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.row { margin-bottom: 6px; }
+.anno-toolbar button { min-height: var(--tool); border: 0; background: transparent; color: inherit; padding: 4px 10px; font-size: .875rem; border-radius: var(--radius); }
+.swatch { display: grid; place-items: center; width: 34px; padding: 0; }
+.swatch::before { content: ""; display: block; background: var(--swatch); width: 20px; height: 20px; border-radius: 50%; }
+.swatch.amber { --swatch: #f6d56a; }
+.swatch.mint { --swatch: #7ddec0; }
+.swatch.rose { --swatch: #f3a6b5; }
+.swatch.sky { --swatch: #8ec5f5; }
+.swatch.active::before { outline: 2px solid #fff; outline-offset: 2px; }
+.anno-toolbar .tag { padding: 4px 7px; border: 1px solid var(--rail-text); color: var(--rail-text); }
+.anno-toolbar .tag.active, .anno-toolbar .primary { background: var(--mint); color: var(--rail); border-color: transparent; font-weight: 650; }
+.remark { display: block; width: 100%; border: 1px solid var(--rail-text); border-radius: var(--radius); background: var(--surface); color: var(--ink); height: 36px; padding: 4px 8px; margin-bottom: 8px; user-select: text; font-size: 1rem; }
+.actions { justify-content: flex-end; }
+.anno-toolbar .danger { margin-right: auto; color: var(--bad); background: var(--bad-bg); }
+.anno-toolbar button:disabled { color: var(--muted); background: var(--disabled); }
+.err { margin: 8px 0 0; color: #ffb4b4; font-size: .875rem; }
+@media (hover: hover) and (pointer: fine) {
+  .anno-toolbar button:enabled:hover:not(:focus-visible) { outline: 1px solid var(--rail-text); outline-offset: -2px; }
+  .linkish:hover { text-decoration: underline; }
 }
 @media (max-width: 720px), (hover: none) {
-  .anno-toolbar,
-  .anno-toolbar.flip {
-    position: fixed !important;
+  .lesson-md { font-size: 1rem; }
+  .anno-toolbar, .anno-toolbar.flip {
+    position: fixed;
     left: 12px !important;
-    right: 12px !important;
+    right: 12px;
     top: auto !important;
-    bottom: 12px !important;
-    width: auto !important;
-    transform: none !important;
-    max-height: 56vh;
-    z-index: 200;
-    box-shadow: 0 -8px 40px rgba(20, 24, 45, 0.32);
+    bottom: max(12px, env(safe-area-inset-bottom));
+    width: auto;
+    transform: none;
+    max-height: 62dvh;
+    padding: 12px;
   }
-}
-.quote {
-  font-size: 12px;
-  color: #c5cae0;
-  margin-bottom: 8px;
-  line-height: 1.5;
-}
-.row {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 8px;
-}
-.swatch {
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
-  border: 2px solid transparent;
-  cursor: pointer;
-}
-.swatch.amber {
-  background: #f6d56a;
-}
-.swatch.mint {
-  background: #7ddec0;
-}
-.swatch.rose {
-  background: #f3a6b5;
-}
-.swatch.sky {
-  background: #8ec5f5;
-}
-.swatch.active {
-  border-color: #fff;
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.25);
-}
-.tag {
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: transparent;
-  color: #d7dbef;
-  border-radius: 999px;
-  padding: 4px 10px;
-  font-size: 12px;
-  cursor: pointer;
-}
-.tag.active {
-  background: #6658df;
-  border-color: #6658df;
-  color: #fff;
-}
-.anno-toolbar input,
-.anno-toolbar textarea {
-  user-select: text;
-}
-.remark {
-  width: 100%;
-  box-sizing: border-box;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.08);
-  color: #fff;
-  padding: 8px 10px;
-  margin-bottom: 8px;
-  outline: none;
-}
-.actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-.ghost,
-.danger,
-.primary {
-  border: 0;
-  border-radius: 10px;
-  padding: 7px 12px;
-  cursor: pointer;
-  font-size: 13px;
-}
-.ghost {
-  background: transparent;
-  color: #c5cae0;
-}
-.danger {
-  margin-right: auto;
-  background: rgba(243, 120, 120, 0.18);
-  color: #ffb4b4;
-}
-.primary {
-  background: #6658df;
-  color: #fff;
-  font-weight: 600;
-}
-.primary:disabled {
-  opacity: 0.6;
-}
-.err {
-  margin: 8px 0 0;
-  color: #ffb4b4;
-  font-size: 12px;
+  .quote { white-space: normal; overflow-wrap: anywhere; }
+  .anno-toolbar button, .remark { min-height: 44px; }
+  .swatch { width: 44px; }
+  .anno-toolbar .tag { padding-inline: 6px; }
 }
 </style>
 
@@ -521,7 +423,7 @@ watch(() => [props.sections, props.notes], paint, { deep: true });
   background: inherit;
 }
 .zhixu-hl.hl-flash {
-  outline: 2px solid #6658df;
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
   transition: outline-color 0.4s ease;
 }
@@ -554,10 +456,10 @@ watch(() => [props.sections, props.notes], paint, { deep: true });
   display: inline-block;
   margin-left: 4px;
   padding: 0 5px;
-  border-radius: 999px;
-  background: rgba(36, 37, 59, 0.72);
+  border-radius: var(--radius);
+  background: var(--rail);
   color: #fff;
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.5;
   vertical-align: middle;
 }
