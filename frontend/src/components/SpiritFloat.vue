@@ -552,6 +552,7 @@ onUnmounted(() => {
     >
       <div :class="expanded ? 'spirit-stage' : 'spirit-dock-stage'">
         <div class="spirit-frame">
+          <span class="spirit-ornament" aria-hidden="true" />
           <SpiritAvatarClip
             ref="clipRef"
             :variant="expanded ? 'panel' : 'dock'"
@@ -631,14 +632,89 @@ onUnmounted(() => {
 
 <style scoped>
 .spirit-float { position: fixed; z-index: 200; touch-action: none; user-select: none; }
-.spirit-ball, .spirit-dock, .spirit-panel { position: relative; cursor: grab; box-shadow: var(--shadow-float); }
+.spirit-ball, .spirit-dock, .spirit-panel { position: relative; cursor: grab; }
 .dragging :is(.spirit-ball, .spirit-dock, .spirit-panel) { cursor: grabbing; }
-.spirit-ball { width: 56px; height: 56px; padding: 0; background: var(--primary-soft); border: 1px solid var(--control-line); border-radius: var(--radius); overflow: hidden; }
+.spirit-ball { width: 56px; height: 56px; padding: 0; background: var(--primary-soft); border: 1px solid var(--control-line); border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow-float); }
 .spirit-ball-face { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center 18%; pointer-events: none; user-select: none; }
 /* 与 DOCK_W/DOCK_H、PANEL_W/PANEL_H 和最小化球的脚本规格同步。 */
-.spirit-dock { width: 120px; height: 192px; border-radius: 10px; }
-.spirit-dock-stage, .spirit-frame { width: 100%; height: 100%; border-radius: inherit; }
-.spirit-frame :deep(.spirit-clip) { height: 100%; width: 100%; aspect-ratio: auto; }
+.spirit-dock { width: 120px; height: 192px; border-radius: 14px; }
+.spirit-dock-stage { width: 100%; height: 100%; border-radius: inherit; }
+/* 相框同宽：待命深紫，讲话叠彩虹。 */
+.spirit-frame {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 5px;
+  border-radius: inherit;
+  background: linear-gradient(165deg, #53307a 0%, #3b1d5c 52%, #271242 100%);
+  box-shadow:
+    0 10px 24px rgba(20, 28, 22, 0.3),
+    0 0 12px rgba(72, 36, 110, 0.38);
+  transition: box-shadow 0.35s ease;
+}
+.spirit-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  background: conic-gradient(
+    from 150deg,
+    #ff5d8a 0deg,
+    #ffb14a 58deg,
+    #ffe15a 110deg,
+    #6ee7a8 168deg,
+    #5ec8ff 228deg,
+    #9b7dff 292deg,
+    #ff5d8a 360deg
+  );
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.35s ease;
+}
+.spirit-float.speaking .spirit-frame::after { opacity: 1; }
+.spirit-float.speaking .spirit-frame {
+  box-shadow:
+    0 10px 24px rgba(20, 28, 22, 0.3),
+    0 0 16px rgba(155, 125, 255, 0.28);
+}
+.spirit-frame::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  z-index: 2;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+  pointer-events: none;
+}
+.spirit-ornament {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+.spirit-ornament::before,
+.spirit-ornament::after {
+  content: "";
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  border-radius: 2px;
+  opacity: 0.9;
+}
+.spirit-ornament::before { top: 6px; left: 6px; border-right: 0; border-bottom: 0; }
+.spirit-ornament::after { right: 6px; bottom: 6px; border-left: 0; border-top: 0; }
+.spirit-frame :deep(.spirit-clip) {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  width: 100%;
+  aspect-ratio: auto;
+  border-radius: 8px;
+}
 .spirit-pulse { position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 2px var(--ok); pointer-events: none; }
 .spirit-dock-hover {
   position: absolute;
@@ -668,6 +744,7 @@ onUnmounted(() => {
   border: 1px solid var(--control-line);
   border-radius: 4px;
   background: var(--surface);
+  box-shadow: var(--shadow-float);
   display: grid;
   grid-template-columns: 120px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -680,7 +757,7 @@ onUnmounted(() => {
   max-height: 100%;
   aspect-ratio: 5 / 8;
   align-self: center;
-  border-radius: 10px;
+  border-radius: 14px;
 }
 .spirit-side { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; cursor: default; overflow-y: auto; padding: 4px; }
 .spirit-side-head, .spirit-head-actions { display: flex; align-items: center; gap: 4px; }
