@@ -117,9 +117,25 @@ function wrongMatch(a, b) {
   return a.question === b.question;
 }
 
+export function isWrong(topicId, questionId, questionText = "") {
+  return store.wrong.some((x) =>
+    wrongMatch(x, { topic: topicId, questionId, question: questionText })
+  );
+}
+
 export function removeWrong(item) {
   const idx = store.wrong.findIndex((x) => wrongMatch(x, item));
   if (idx >= 0) store.wrong.splice(idx, 1);
+}
+
+/** 手动加入 / 移出错题本；已存在则移除 */
+export function toggleWrong(item) {
+  if (isWrong(item?.topic, item?.questionId, item?.question)) {
+    removeWrong(item);
+    return false;
+  }
+  addWrong(item);
+  return true;
 }
 
 export function saveProgress(topicId, patch) {

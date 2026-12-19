@@ -24,6 +24,40 @@ _DEFAULT_IMAGE_QUESTION = (
     "说明关键概念与解题思路；看不清的地方请明确指出，不要编造数字。"
 )
 
+# 回答末尾的内部知识库文件名，不给学生看、也不入口播
+_SOURCE_LABEL_RE = re.compile(
+    r"^\s*(?:[-—*_]{3,}\s*)?(?:\*{0,2})(?:引用的?)?(?:来源(?:文件名?)?|参考来源|资料来源)(?:\*{0,2})\s*[：:]\s*.*$",
+    re.IGNORECASE,
+)
+_SOURCE_PAREN_RE = re.compile(
+    r"[（(]\s*(?:引用)?来源[：:]\s*[^）)]*?\.md[^）)]*[）)]",
+    re.IGNORECASE,
+)
+_MD_ONLY_LINE_RE = re.compile(
+    r"^\s*(?:[-*•]\s*)?[\w./\\\-（）()《》·、\u4e00-\u9fff]+\.md\s*$",
+    re.IGNORECASE,
+)
+_HR_LINE_RE = re.compile(r"^\s*[-—*_]{3,}\s*$")
+
+
+def _strip_source_citations(text: str) -> str:
+    """去掉「引用来源：概述_第一讲.md」及同类标注。"""
+    raw = str(text or "")
+    s = _SOURCE_PAREN_RE.sub("", raw)
+    lines = s.splitlines()
+    while lines:
+        last = lines[-1].strip()
+        if not last:
+            lines.pop()
+            continue
+        if _SOURCE_LABEL_RE.match(last) or _MD_ONLY_LINE_RE.match(last) or _HR_LINE_RE.match(last):
+            lines.pop()
+            continue
+        break
+    cleaned = "\n".join(lines).rstrip()
+    return cleaned if cleaned.strip() else raw.strip()
+
+
 
 class ChatTurn(BaseModel):
     role: str
@@ -120,7 +154,7 @@ def _build_system(card: dict | None, section: int | None, section_label: str | N
         "学生要思维导图、大纲、知识结构、章节框架时：根据资料中的章节标题与内容结构主动整理成层次大纲，"
         "可以归纳小节主题；不要因片段不全就拒绝整张导图。缺细节时在对应节点标注「细节见学习台/课件」，继续给出主干。",
         "资料检索偏少时：先用已命中资料与步骤卡能讲清的部分作答；不要整段空拒，也不要改口去讲无关章节。",
-        "回答末尾列出引用的来源文件名。",
+        "不要在回答中写出资料文件名、.md 路径，也不要加「引用来源」「来源：xxx.md」一类标注；来源由系统另行处理。",
         "若学生附带图片：先读图中的文字、表格与结构，再结合课程资料讲解；"
         "看不清或被裁切的内容要说明，禁止脑补数字；决策现场相关数字仍只信程序结果摘要。",
     ]
@@ -212,7 +246,7 @@ def ask(body: AskBody):
     else:
         msgs.append({"role": "user", "content": text_block})
 
-    answer = llm.chat(msgs)
+    answer = _strip_source_citations(llm.chat(msgs))
 
     def _source_item(h: dict) -> dict:
         text = str(h.get("text") or "")

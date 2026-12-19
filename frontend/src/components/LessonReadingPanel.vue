@@ -43,6 +43,7 @@ let touchTimer = null;
 const notesBySection = computed(() => {
   const map = {};
   for (const n of props.notes || []) {
+    if (n.source === "ppt") continue;
     const i = n.section_index ?? 0;
     if (!map[i]) map[i] = [];
     map[i].push(n);

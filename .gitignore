@@ -8,6 +8,7 @@ __pycache__/
 .pytest_cache/
 backend/data/chroma/
 backend/data/*.db
+backend/data/note_snaps/
 backend/data/tts_cache/
 backend/data/avatar_tts_v4/
 backend/data/avatar_videos_v4/

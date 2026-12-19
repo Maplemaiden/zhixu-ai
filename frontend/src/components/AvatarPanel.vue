@@ -39,7 +39,8 @@ defineExpose({
 
     <slot name="extra" />
 
-    <div class="player">
+    <!-- 首页 compact：问候走短片按钮，不展示播放条与问候字幕卡 -->
+    <div v-if="!compact" class="player">
       <div class="player-buttons">
         <button class="player-btn" type="button" title="上一段" @click="$emit('prev')">‹</button>
         <button
@@ -61,6 +62,7 @@ defineExpose({
     </div>
 
     <div
+      v-if="!compact"
       class="speechbubble"
       v-html="renderRichText(line || '知知', { math: true })"
     />
@@ -150,7 +152,6 @@ defineExpose({
       --poster-h: clamp(372px, min(52dvh, 100dvh - 430px), 525px);
       --portrait-h: calc(var(--poster-h) + 132px);
     }
-    .avatar-scene :deep(.zhizhi-promo.is-home.needs-tap) { align-content: end; }
     .speechbubble { inline-size: min(100%, 440px); text-align: center; }
     .speechbubble :deep(.md-p) { max-inline-size: none; }
   }

@@ -7,7 +7,7 @@ import {
   addFavorite,
   addWrong,
   isFavorite,
-  numLearned,
+  isWrong,
   recordQuizAnswer,
   removeFavorite,
   removeWrong,
@@ -15,6 +15,7 @@ import {
   store,
   switchStoreUser,
   toggleFavorite,
+  toggleWrong,
   wrongFor,
 } from "./composables/useStore";
 import AskSpace from "./components/AskSpace.vue";
@@ -25,6 +26,7 @@ import HintTip from "./components/HintTip.vue";
 import LessonReadingPanel from "./components/LessonReadingPanel.vue";
 import LoginView from "./components/LoginView.vue";
 import LandingView from "./components/LandingView.vue";
+import NoteSnapImg from "./components/NoteSnapImg.vue";
 import PptClassroom from "./components/PptClassroom.vue";
 import SpiritFloat from "./components/SpiritFloat.vue";
 import MobileSpirit from "./components/MobileSpirit.vue";
@@ -44,10 +46,10 @@ import {
   getClip,
   greetingClipId,
 } from "./data/avatarClips";
-import { deckForChapter, hasLectureDeck } from "./data/lectureSlides";
+import { chapterIdForMethod, deckForChapter, hasLectureDeck } from "./data/lectureSlides";
 import { narrativeFor } from "./data/topicNarratives";
 import { renderRichText } from "./utils/renderRichText";
-import { clipForSpeak, readingBodyForSpeak, readingTitleForSpeak } from "./utils/speakPlain";
+import { clipForSpeak, readingBodyForSpeak, readingTitleForSpeak, stripAskSourceCitations } from "./utils/speakPlain";
 import { fileToAskImage, isAskImageFile } from "./utils/imageAsk";
 
 const { user, ready: authReady, isLoggedIn, bootstrap, login, register, logout } = useAuth();
@@ -91,7 +93,8 @@ const topicNotes = ref([]);
 const allNotes = ref([]);
 const notesLoading = ref(false);
 const classroomChapterId = ref("ch2");
-/** 全屏课件返回去处：lesson | catalog */
+const classroomStartPage = ref(0);
+/** 全屏课件返回去处：lesson | catalog | review */
 const classroomReturn = ref("catalog");
 /** 桌面侧栏 / 目录页：讲次展开状态 */
 const outlineOpen = ref(Object.fromEntries(chapters.map((ch) => [ch.id, false])));
@@ -127,11 +130,6 @@ let pendingPresetQuestion = "";
 const pendingScrollNote = ref(null);
 /** 从星标题目回流时，定位到具体题号 */
 let pendingQuizFocusId = "";
-
-function formatSourceItem(s) {
-  const cleanTitle = String(s?.title || "").replace(/^[\ufeff\s]*#+\s*/, "").trim();
-  return `${s?.source || ""}${cleanTitle ? " · " + cleanTitle : ""}`;
-}
 
 const defaultHint = {
   goal: "按本知识点步骤卡听讲，再做案例与练习。",
@@ -597,16 +595,16 @@ const catalogLectures = computed(() => {
 const homeContinue = computed(() => {
   const id = resolveReadyTopicId(store.lastTopicId || "lecture_ch2");
   const hit = resolveTopicRef(id);
-  const title = hit?.chapter?.title || hit?.topic?.title || "第二讲 · 风险型决策";
-  const chapterTitle = hit?.chapter?.title || "";
+  const lectureTitle = hit?.chapter?.title || hit?.topic?.title || "第二讲 · 风险型决策";
   return {
     topicId: id,
     chapterId: hit?.chapter?.id || "ch2",
-    title,
-    chapterTitle,
+    /** 大标题用课程名，勿再堆两个「第N讲」 */
+    courseName: course.name || "决策理论与方法",
+    lectureTitle,
     eyebrow: "今天，从这里开始",
-    headline: `你好，今天我们学${title}。`,
-    continueFrom: chapterTitle || title,
+    greetLine: "你好，今天我们学",
+    continueFrom: lectureTitle,
   };
 });
 
@@ -646,23 +644,38 @@ function selectChapterFilter(chapterId) {
 }
 
 /** 课件讲解：全屏课堂页；入口在学习台/目录，不把幻灯片嵌进讲解正文 */
-function openClassroom(chapterId, from = "catalog") {
+function openClassroom(chapterId, from = "catalog", startPage = null) {
   if (!hasLectureDeck(chapterId)) return;
   const already = view.value === "classroom" && classroomChapterId.value === chapterId;
-  if (already) return;
+  const page =
+    startPage == null
+      ? already
+        ? classroomStartPage.value
+        : 0
+      : Math.max(0, Math.floor(Number(startPage) || 0));
+  classroomStartPage.value = page;
+  classroomReturn.value =
+    from === "lesson" ? "lesson" : from === "review" ? "review" : already ? classroomReturn.value : "catalog";
+  if (already) {
+    pptRef.value?.goToPage?.(page, { silent: from === "review" });
+    return;
+  }
   hardStopAllSpeech();
   // 必须在点击手势里解锁音频，否则挂载后再 Audio.play 会被浏览器拦住
   unlockMediaPlayback();
   warmClassroomOpenings(chapterId);
   classroomChapterId.value = chapterId;
-  classroomReturn.value = from === "lesson" ? "lesson" : "catalog";
   askOpen.value = false;
   view.value = "classroom";
 }
 
 function leaveClassroom() {
+  classroomStartPage.value = 0;
   if (classroomReturn.value === "lesson") go("lesson");
-  else go("catalog");
+  else if (classroomReturn.value === "review") {
+    reviewTab.value = "notes";
+    go("review");
+  } else go("catalog");
 }
 
 watch(
@@ -902,7 +915,18 @@ function scrollToPendingNote() {
   });
 }
 
+function isPptNote(note) {
+  return note?.source === "ppt";
+}
+
 function openNoteTarget(note) {
+  if (isPptNote(note)) {
+    const chId = chapterIdForMethod(note.method_id);
+    if (chId && hasLectureDeck(chId)) {
+      openClassroom(chId, "review", note.section_index ?? 0);
+      return;
+    }
+  }
   const resolved = resolveTopicRef(note.method_id);
   const targetId = resolved?.topic?.id;
   if (!targetId) return;
@@ -911,6 +935,32 @@ function openNoteTarget(note) {
   openTopic(targetId, { section: 0, skipScrollTop: true, speak: false });
   if (sameTopic) {
     scrollToPendingNote();
+  }
+}
+
+async function onPptSnapshot(payload) {
+  const page = payload?.pageIndex ?? 0;
+  const loc = activeDeck.value?.chapterTitle || String(payload?.title || "").trim() || "课件";
+  const mid = activeDeck.value?.methodId || methodId.value;
+  try {
+    const data = await api.createNote({
+      method_id: mid,
+      quote: `第${page + 1}页 · ${loc}`.slice(0, 2000),
+      section_index: page,
+      color: "rose",
+      tag: "课件",
+      remark: "",
+      source: "ppt",
+      image_base64: payload?.dataUrl || "",
+    });
+    const item = data.item;
+    allNotes.value = [item, ...allNotes.value.filter((n) => n.id !== item.id)];
+    if (item.method_id === methodId.value) {
+      topicNotes.value = [item, ...topicNotes.value.filter((n) => n.id !== item.id)];
+    }
+    pptRef.value?.onSnapDone?.(true, "已收入我的标注");
+  } catch (e) {
+    pptRef.value?.onSnapDone?.(false, e?.message || "截图未保存");
   }
 }
 
@@ -1789,7 +1839,7 @@ function sectionSpeech({ afterClip = null } = {}) {
   } else {
     quizLines.push(`做一道练习，检验你是否掌握${t.title}。`);
   }
-  quizLines.push("不会的题目可以直接追问；答错会进入错题记录；答对也可收入星标题目。");
+  quizLines.push("不会的题目可以直接追问；答错会进入错题记录；蒙对或想回头再练，可点「加入错题库」。");
   return quizLines;
 }
 
@@ -2042,10 +2092,11 @@ async function doAsk() {
       sectionLabel: lessonParts.value[section.value],
       history,
     });
-    askResult.value = res;
+    const answer = stripAskSourceCitations(res.answer);
+    askResult.value = { ...res, answer };
     pushTopicChat(topicAtAsk, {
       role: "assistant",
-      text: res.answer,
+      text: answer,
       sources: res.sources,
       topic: current.value?.topic?.title,
     });
@@ -2060,7 +2111,7 @@ async function doAsk() {
 }
 
 function speakAsk() {
-  if (askResult.value?.answer) speakText(clipForSpeak(askResult.value.answer, 280));
+  if (askResult.value?.answer) speakText(clipForSpeak(stripAskSourceCitations(askResult.value.answer), 280));
 }
 
 const choiceQuizzes = computed(() => quizItems.value.filter((x) => x.type === "choice"));
@@ -2073,6 +2124,11 @@ const currentQuizFavorited = computed(() => {
   const q = currentQuiz.value;
   if (!q) return false;
   return isFavorite(activeTopicId.value, q.id, q.question);
+});
+const currentQuizInWrong = computed(() => {
+  const q = currentQuiz.value;
+  if (!q) return false;
+  return isWrong(activeTopicId.value, q.id, q.question);
 });
 
 function applyPendingQuizFocus() {
@@ -2098,6 +2154,33 @@ function toggleCurrentFavorite() {
     methodId: methodId.value,
     options: item.options || null,
   });
+}
+
+function currentQuizWrongPayload() {
+  const item = currentQuiz.value;
+  if (!item || item.type !== "choice") return null;
+  const rightKey = quizFeedback.value?.answer ?? item.answer;
+  const chosenKey = quizChoice.value;
+  return {
+    topic: activeTopicId.value,
+    questionId: item.id,
+    question: item.question,
+    chosen:
+      chosenKey != null
+        ? `${chosenKey}. ${item.options?.[chosenKey] ?? ""}`
+        : "手动加入",
+    correct: rightKey != null ? `${rightKey}. ${item.options?.[rightKey] ?? ""}` : "",
+    reason: quizFeedback.value?.reason || item.reason || "手动加入错题库，回头再练。",
+    options: item.options || null,
+    manual: true,
+  };
+}
+
+function toggleCurrentWrong() {
+  const payload = currentQuizWrongPayload();
+  if (!payload) return;
+  const nowIn = toggleWrong(payload);
+  quizHint.value = nowIn ? "已加入错题库，可在「复习与记录」里重做。" : "已从错题库移除。";
 }
 
 function favoriteTopicTitle(topicRef) {
@@ -2337,9 +2420,12 @@ function runCoach(run) {
     v-if="view === 'classroom' && activeDeck"
     ref="pptRef"
     :deck="activeDeck"
+    :user-id="user?.id || ''"
+    :start-page="classroomStartPage"
     @back="leaveClassroom"
     @open-topic="(id) => openTopic(id)"
     @speech="onClassroomSpeech"
+    @snapshot="onPptSnapshot"
   >
     <template v-if="mobileUI" #mobile-assistant>
       <button class="mobile-spirit-toggle" type="button" :aria-pressed="mobileSpiritEnabled" aria-label="显示悬浮知知"
@@ -2502,8 +2588,11 @@ function runCoach(run) {
               <div class="hero-copy">
                 <p class="hero-eyebrow desktop-only">{{ homeContinue.eyebrow }}</p>
                 <p class="hero-eyebrow mobile-only">按自己的节奏学</p>
-                <h1 class="desktop-only">{{ homeContinue.headline.split(homeContinue.title)[0] }}<span class="hero-topic">{{ homeContinue.title }}。</span></h1>
-                <h1 class="mobile-only">{{ homeContinue.title }}</h1>
+                <h1 class="desktop-only">
+                  <span class="hero-greet">{{ homeContinue.greetLine }}</span>
+                  <span class="hero-topic">{{ homeContinue.courseName }}</span>
+                </h1>
+                <h1 class="mobile-only">{{ homeContinue.courseName }}</h1>
                 <div class="hero-buttons">
                   <span class="hero-continue-from desktop-only">从「{{ homeContinue.continueFrom }}」继续</span>
                   <span class="hero-continue-from mobile-only">{{ store.progress[homeContinue.topicId] ? `上次学到 · ${(topicHasComputeLab(homeContinue.topicId) ? ["讲解", CASE_PART, "决策现场", "做题答疑"] : ["讲解", CASE_PART, "做题答疑"])[clampSection(store.progress[homeContinue.topicId].section, homeContinue.topicId)]}` : "从讲解开始，读完可以做题或提问" }}</span>
@@ -2817,6 +2906,7 @@ function runCoach(run) {
                 <div class="quiz" v-else-if="currentQuiz?.type === 'choice'">
                   <div class="quiz-head">
                     <h3>{{ currentQuiz.question }}</h3>
+                    <div class="quiz-head-actions">
                     <button
                       class="btn btn-small quiz-fav-btn"
                       type="button"
@@ -2827,6 +2917,17 @@ function runCoach(run) {
                     >
                       {{ currentQuizFavorited ? "已星标" : "星标" }}
                     </button>
+                    <button
+                      class="btn btn-small quiz-wrong-btn"
+                      type="button"
+                      :class="{ active: currentQuizInWrong }"
+                      :aria-pressed="currentQuizInWrong"
+                      :title="currentQuizInWrong ? '从错题库移除' : '加入错题库，蒙对也可回头再练'"
+                      @click="toggleCurrentWrong"
+                    >
+                      {{ currentQuizInWrong ? "已在错题库" : "加入错题库" }}
+                    </button>
+                    </div>
                   </div>
                   <label
                     v-for="(text, key) in currentQuiz.options"
@@ -2909,17 +3010,9 @@ function runCoach(run) {
                       <div>
                         <div
                           class="msg-content"
-                          v-html="renderRichText(m.text, { math: m.role !== 'user' })"
+                          v-html="renderRichText(m.role === 'assistant' ? stripAskSourceCitations(m.text) : m.text, { math: m.role !== 'user' })"
                         />
                         <div class="msg-meta">{{ m.role === "user" ? "学生" : m.topic || "课程回答" }}</div>
-                        <div v-if="m.sources?.length" class="msg-sources">
-                          教材来源：
-                          <span>
-                            <template v-for="(s, si) in m.sources" :key="si">
-                              {{ formatSourceItem(s) }}{{ si < m.sources.length - 1 ? "；" : "" }}
-                            </template>
-                          </span>
-                        </div>
                       </div>
                     </div>
                   </div>
@@ -3082,10 +3175,13 @@ function runCoach(run) {
                     <span class="tiny">{{ noteTopicTitle(n.method_id) }}</span>
                     <span class="tiny">{{ new Date(n.created_at * 1000).toLocaleString("zh-CN") }}</span>
                   </div>
+                  <NoteSnapImg v-if="n.image_name" :note-id="n.id" :alt="n.quote" />
                   <blockquote>「{{ n.quote }}」</blockquote>
                   <p v-if="n.remark" class="note-remark">{{ n.remark }}</p>
                   <div class="note-actions">
-                    <button class="btn btn-small btn-soft" type="button" @click="openNoteTarget(n)">回到原文</button>
+                    <button class="btn btn-small btn-soft" type="button" @click="openNoteTarget(n)">
+                      {{ isPptNote(n) ? "回到课件" : "回到原文" }}
+                    </button>
                     <button class="btn btn-small" type="button" @click="removeNote(n.id)">删除</button>
                   </div>
                 </div>
@@ -3094,7 +3190,6 @@ function runCoach(run) {
             <aside class="card review-detail">
               <h3>学习数据</h3>
               <p class="compact"><span>账号：</span><span>{{ user?.username }}</span></p>
-              <p class="compact"><span>已进入知识点：</span><span>{{ numLearned() }}</span></p>
               <p class="compact"><span>错题数：</span><span>{{ store.wrong.length }}</span></p>
               <p class="compact"><span>星标数：</span><span>{{ store.favorites.length }}</span></p>
               <p class="compact"><span>标注数：</span><span>{{ noteCount }}</span></p>
@@ -3309,7 +3404,8 @@ function runCoach(run) {
 .hero-eyebrow, .eyebrow { color: var(--muted); font-size: .875rem; font-weight: 550; line-height: 1.57; margin: 0 0 8px; }
 .hero h1 { margin: 0; text-wrap: pretty; }
 .hero h1.desktop-only { font: 500 1.0625rem / 1.75 var(--sans); color: var(--text); }
-.hero-topic { display: block; margin-top: 10px; }
+.hero-greet { display: block; }
+.hero-topic { display: block; margin-top: 10px; color: var(--ink); }
 .hero-buttons { display: grid; grid-template-columns: auto auto; justify-content: start; gap: 24px 12px; margin-top: 16px; }
 .hero-buttons .btn { width: 100%; min-height: 46px; padding-inline: 20px; font-size: 1rem; }
 .hero-continue-from { grid-column: 1 / -1; font-size: .9375rem; line-height: 1.65; color: var(--muted); }
@@ -3500,10 +3596,12 @@ function runCoach(run) {
 .quiz-head { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 16px; }
 .quiz-head h3, .quiz-done h3 { min-width: 0; font-size: 1.125rem; line-height: 1.75; margin: 0; }
 .quiz-head h3 { flex: 1; }
-.quiz-fav-btn { flex: none; }
+.quiz-head-actions { display: flex; flex-wrap: wrap; gap: 8px; flex: none; justify-content: flex-end; }
+.quiz-fav-btn, .quiz-wrong-btn { flex: none; }
 .quiz-fav-btn::before { content: "☆"; margin-right: 6px; font-size: 1.125rem; }
 .quiz-fav-btn.active { border-color: var(--warn); background: var(--warn-bg); color: var(--warn); }
 .quiz-fav-btn.active::before { content: "★"; }
+.quiz-wrong-btn.active { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
 .option {
   display: grid;
   align-items: start;
@@ -3630,7 +3728,8 @@ function runCoach(run) {
   .outline-fold { margin-block: 20px 24px; }
   .quiz-head { gap: 8px; }
   .quiz-head h3 { font-size: 1.0625rem; }
-  .quiz-fav-btn { padding-inline: 8px; }
+  .quiz-fav-btn, .quiz-wrong-btn { padding-inline: 8px; }
+  .quiz-head-actions { justify-content: flex-start; }
   .option { gap: 8px; padding: 10px; }
   .quiz-actions { order: -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .quiz-actions .btn { padding-inline: 4px; font-size: .875rem; }

@@ -101,6 +101,14 @@ export const api = {
       body: JSON.stringify(body),
     }),
   deleteNote: (id) => request(`/notes/${id}`, { method: "DELETE" }),
+  fetchNoteImageUrl: async (id) => {
+    const res = await fetch(`${BASE}/notes/${id}/image`, {
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+    });
+    if (!res.ok) throw new Error("截图加载失败");
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
+  },
   stepCard: (id = "expected_value") => request(`/teach/step_card/${id}`),
   lessonReading: (id = "expected_value") => request(`/teach/reading/${id}`),
   ask: (question, methodId = "expected_value", extra = {}) =>

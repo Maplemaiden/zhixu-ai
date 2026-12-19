@@ -146,11 +146,39 @@ export function clipForSpeak(text, maxLen = 360) {
   return s.length <= maxLen ? s : s.slice(0, maxLen).trim();
 }
 
+const SOURCE_LABEL_RE =
+  /^\s*(?:[-—*_]{3,}\s*)?(?:\*{0,2})(?:引用的?)?(?:来源(?:文件名?)?|参考来源|资料来源)(?:\*{0,2})\s*[：:]\s*.*$/i;
+const SOURCE_PAREN_RE = /[（(]\s*(?:引用)?来源[：:]\s*[^）)]*?\.md[^）)]*[）)]/gi;
+const MD_ONLY_LINE_RE = /^\s*(?:[-*•]\s*)?[\w./\\\-（）()《》·、\u4e00-\u9fff]+\.md\s*$/i;
+const HR_LINE_RE = /^\s*[-—*_]{3,}\s*$/;
+
+/** 去掉答疑文末「引用来源：xxx.md」；不改 plainForTts，以免打乱 desk_map 哈希。 */
+export function stripAskSourceCitations(text) {
+  const raw = String(text || "");
+  SOURCE_PAREN_RE.lastIndex = 0;
+  let s = raw.replace(SOURCE_PAREN_RE, "");
+  const lines = s.split(/\r?\n/);
+  while (lines.length) {
+    const last = lines[lines.length - 1].trim();
+    if (!last) {
+      lines.pop();
+      continue;
+    }
+    if (SOURCE_LABEL_RE.test(last) || MD_ONLY_LINE_RE.test(last) || HR_LINE_RE.test(last)) {
+      lines.pop();
+      continue;
+    }
+    break;
+  }
+  const cleaned = lines.join("\n").replace(/\s+$/, "");
+  return cleaned.trim() ? cleaned : raw.trim();
+}
+
 /**
  * 答疑长回答 → 多句口播（走百炼知知音色；单句过长会难合成/易掉到浏览器音）。
  */
 export function answerToSpeakLines(text, { maxLines = 5, maxChars = 720 } = {}) {
-  const plain = plainForTts(text);
+  const plain = plainForTts(stripAskSourceCitations(text));
   if (!plain) return [];
   const parts = plain.match(/[^。！？!?]+[。！？!?]?/g) || [plain];
   const lines = [];

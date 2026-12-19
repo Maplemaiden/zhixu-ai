@@ -323,6 +323,23 @@ export function useSpeech() {
   let preferCloudOnly = false;
   /** 本轮 speakLines 的第一句用 interrupt，后续句用 play（不 bump） */
   let needInterrupt = false;
+  let localRate = 1;
+
+  function applyRateToAudio(el) {
+    if (!el) return;
+    try {
+      el.playbackRate = localRate;
+      el.defaultPlaybackRate = localRate;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function setPlaybackRate(rate) {
+    const n = Number(rate);
+    localRate = Number.isFinite(n) && n > 0 ? Math.min(2, Math.max(0.5, n)) : 1;
+    applyRateToAudio(audioEl);
+  }
 
   function stopAudio() {
     if (!audioEl) return;
@@ -529,6 +546,7 @@ export function useSpeech() {
         } catch {
           /* ignore */
         }
+        applyRateToAudio(el);
         const playP = el.play();
         if (playP?.catch) playP.catch(fallbackBrowser);
       };
@@ -546,7 +564,7 @@ export function useSpeech() {
     }
     const u = new SpeechSynthesisUtterance(plain);
     u.lang = "zh-CN";
-    u.rate = 1;
+    u.rate = localRate;
     const voice = window.speechSynthesis
       .getVoices()
       .find((v) => v.lang === "zh-CN" || v.lang?.toLowerCase().startsWith("zh"));
@@ -583,5 +601,6 @@ export function useSpeech() {
     speakText,
     prefetchLines,
     unlockMediaPlayback,
+    setPlaybackRate,
   };
 }

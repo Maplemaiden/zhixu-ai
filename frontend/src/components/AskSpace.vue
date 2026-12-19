@@ -5,7 +5,7 @@ import { chapters, collectRelatedLectures, readyTopics } from "../data/catalog";
 import { useAskSessions } from "../composables/useAskSessions";
 import { useSpeech } from "../composables/useSpeech";
 import { renderRichText } from "../utils/renderRichText";
-import { answerToSpeakLines } from "../utils/speakPlain";
+import { answerToSpeakLines, stripAskSourceCitations } from "../utils/speakPlain";
 import { fileToAskImage, isAskImageFile, sanitizeMessagesForPersist } from "../utils/imageAsk";
 
 const props = defineProps({
@@ -48,6 +48,11 @@ const {
   openSession,
   removeSession,
 } = useAskSessions(userIdRef);
+
+const ASIDE_KEY = "zhixu_ask_aside_collapsed";
+const asideCollapsed = ref(
+  typeof localStorage !== "undefined" && localStorage.getItem(ASIDE_KEY) === "1"
+);
 
 const input = ref("");
 const pendingImage = ref("");
@@ -113,11 +118,6 @@ function formatSessionTime(ts) {
   yesterday.setDate(now.getDate() - 1);
   if (d.toDateString() === yesterday.toDateString()) return `昨天 ${hm}`;
   return `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
-}
-
-function formatSourceItem(s) {
-  const cleanTitle = String(s?.title || "").replace(/^#+\s*/, "").trim();
-  return `${s?.source || ""}${cleanTitle ? " · " + cleanTitle : ""}`;
 }
 
 const catalogGroups = computed(() =>
@@ -250,6 +250,27 @@ function toggleHistory() {
   historyOpen.value = !historyOpen.value;
 }
 
+function toggleAside() {
+  asideCollapsed.value = !asideCollapsed.value;
+  try {
+    localStorage.setItem(ASIDE_KEY, asideCollapsed.value ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+}
+
+function uniqueSections(list) {
+  const seen = new Set();
+  const out = [];
+  for (const s of list || []) {
+    const t = String(s || "").replace(/^#+\s*/, "").trim();
+    if (!t || seen.has(t)) continue;
+    seen.add(t);
+    out.push(t);
+  }
+  return out.slice(0, 3);
+}
+
 function newChat() {
   if (loading.value) return;
   abortInFlight();
@@ -332,7 +353,7 @@ async function send() {
     });
     if (myId !== askReqId) return;
     followReply = isNearBottom();
-    const answer = res.answer || "暂时没有生成回答，请换个问法再试。";
+    const answer = stripAskSourceCitations(res.answer || "暂时没有生成回答，请换个问法再试。");
     messages.value.push({
       role: "assistant",
       text: answer,
@@ -378,7 +399,7 @@ function onKeydown(e) {
 /** 口播某一条回答（替代原来底部的「口播上一条」） */
 function speakOne(m) {
   if (!m || m.role !== "assistant") return;
-  speakAnswer(m.text);
+  speakAnswer(stripAskSourceCitations(m.text));
 }
 
 function openRelated(topicId) {
@@ -468,7 +489,7 @@ defineExpose({ clearChat, stopSpeech, newChat });
 
 <template>
   <section class="ask-space" aria-label="答疑空间">
-    <div class="ask-layout" :class="{ 'history-open': historyOpen }">
+    <div class="ask-layout" :class="{ 'history-open': historyOpen, 'aside-collapsed': asideCollapsed }">
       <aside class="ask-history" :class="{ open: historyOpen }" aria-label="对话历史">
         <button
           class="history-toggle"
@@ -524,7 +545,7 @@ defineExpose({ clearChat, stopSpeech, newChat });
             <h1>答疑空间</h1>
             <p>
               《决策理论与方法》全课答疑 · 左侧可展开历史
-              <span class="ask-desktop-hint"> · 右侧会列出本次相关讲次</span>
+              <span class="ask-desktop-hint">{{ asideCollapsed ? " · 右侧可展开相关讲次" : " · 右侧会列出本次相关讲次" }}</span>
             </p>
           </div>
           <div class="ask-chat-links">
@@ -585,15 +606,9 @@ defineExpose({ clearChat, stopSpeech, newChat });
               <p v-else-if="m.hadImage && m.role === 'user'" class="bubble-image-fallback">（附图）</p>
               <div
                 class="bubble-text"
-                v-html="renderRichText(m.text, { math: m.role !== 'user' })"
+                v-html="renderRichText(m.role === 'assistant' ? stripAskSourceCitations(m.text) : m.text, { math: m.role !== 'user' })"
               />
               <div class="bubble-meta">{{ m.role === "user" ? "学生" : m.topic || "知知" }}</div>
-              <div v-if="m.sources?.length" class="bubble-sources">
-                教材来源：
-                <span v-for="(s, si) in m.sources" :key="si">
-                  {{ formatSourceItem(s) }}{{ si < m.sources.length - 1 ? "；" : "" }}
-                </span>
-              </div>
             </div>
           </div>
 
@@ -602,7 +617,7 @@ defineExpose({ clearChat, stopSpeech, newChat });
 
         <footer class="composer">
           <div v-if="followSuggestions.length" class="suggest-row compact related-follow">
-            <span class="related-follow-label">结合右侧相关讲次</span>
+            <span class="related-follow-label">{{ asideCollapsed ? "结合相关讲次" : "结合右侧相关讲次" }}</span>
             <button
               v-for="s in followSuggestions"
               :key="s"
@@ -663,22 +678,32 @@ defineExpose({ clearChat, stopSpeech, newChat });
         </footer>
       </div>
 
-      <aside class="ask-aside">
-        <div class="ask-aside-head">
-          <h2>相关知识点</h2>
+      <aside class="ask-aside" :class="{ collapsed: asideCollapsed }" aria-label="相关讲次">
+        <button
+          class="aside-toggle"
+          type="button"
+          :aria-expanded="!asideCollapsed"
+          :title="asideCollapsed ? '展开相关讲次' : '收起相关讲次'"
+          @click="toggleAside"
+        >
+          <span class="aside-toggle-icon" aria-hidden="true">{{ asideCollapsed ? "‹" : "›" }}</span>
+          <span class="aside-toggle-label">相关讲次</span>
+        </button>
+        <div v-show="!asideCollapsed" class="ask-aside-head">
+          <h2>相关讲次</h2>
           <p v-if="relatedTopics.length">根据刚才的问答推荐，可跳进对应学习台</p>
           <p v-else-if="!hasAssistant">先在左侧提问，这里会列出对应讲次</p>
           <p v-else>这次没对上具体讲次，可从下方目录进入学习台</p>
         </div>
-        <div class="ask-aside-scroll">
+        <div v-show="!asideCollapsed" class="ask-aside-scroll">
           <div v-if="!relatedTopics.length" class="related-empty">
             {{ hasAssistant ? "也可以从下面选一讲继续学。" : "问完后，相关讲次会出现在这里。" }}
           </div>
           <article v-for="r in relatedTopics" :key="r.topicId" class="related-card">
             <small>{{ r.chapterTitle }}</small>
             <h3>{{ r.title }}</h3>
-            <ul v-if="r.sections.length" class="related-sections">
-              <li v-for="sec in r.sections.slice(0, 3)" :key="sec">{{ sec }}</li>
+            <ul v-if="uniqueSections(r.sections).length" class="related-sections">
+              <li v-for="sec in uniqueSections(r.sections)" :key="sec">{{ sec }}</li>
             </ul>
             <p v-else class="related-desc">{{ r.desc }}</p>
             <button class="related-go" type="button" @click="openRelated(r.topicId)">进入学习台 →</button>
@@ -701,7 +726,7 @@ defineExpose({ clearChat, stopSpeech, newChat });
             </section>
           </details>
         </div>
-        <div class="ask-aside-foot">
+        <div v-show="!asideCollapsed" class="ask-aside-foot">
           <p class="ask-aside-tip">{{ relatedTopics.length ? `本次相关 ${relatedTopics.length} 讲` : `共 ${readyCount} 个可学讲次` }}</p>
           <div class="ask-aside-status" :class="{ live: speaking && !paused }">
             {{ speaking ? (paused ? "口播已暂停" : "知知口播中") : "待命" }}
@@ -722,13 +747,15 @@ defineExpose({ clearChat, stopSpeech, newChat });
 .ask-layout {
   --gap: 12px;
   --history: 48px;
+  --aside: clamp(216px, 22cqi, 236px);
   display: grid;
-  grid-template-columns: var(--history) minmax(0, 1fr) clamp(216px, 22cqi, 236px);
+  grid-template-columns: var(--history) minmax(0, 1fr) var(--aside);
   grid-template-rows: minmax(0, 1fr);
   gap: var(--gap);
   height: 100%;
 }
 .ask-layout.history-open { --history: clamp(216px, 22cqi, 226px); }
+.ask-layout.aside-collapsed { --aside: 48px; }
 .ask-history, .ask-chat, .ask-aside {
   min-width: 0;
   min-height: 0;
@@ -739,7 +766,7 @@ defineExpose({ clearChat, stopSpeech, newChat });
 button { min-height: var(--tool); border: 0; padding: 6px 10px; background: transparent; color: var(--primary); font-size: .875rem; font-weight: 600; border-radius: var(--radius); line-height: 1.45; }
 button:disabled { color: var(--muted); background: var(--bg); }
 h1, h2, p { margin: 0; }
-.history-toggle {
+.history-toggle, .aside-toggle {
   flex: none;
   display: flex;
   align-items: center;
@@ -751,13 +778,14 @@ h1, h2, p { margin: 0; }
   font-size: .9375rem;
   border-radius: var(--radius);
 }
-.history-toggle-icon { font-size: 1.5rem; line-height: 1; }
+.aside-toggle { justify-content: flex-end; }
+.history-toggle-icon, .aside-toggle-icon { font-size: 1.5rem; line-height: 1; }
 .history-panel { flex: 1; min-width: 0; min-height: 0; border-top: 1px solid var(--border); padding: 8px; gap: 8px; }
 .history-panel-head, .ask-aside-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .history-panel-head { justify-content: space-between; padding-left: 6px; }
 .history-panel-head strong { font-weight: 650; }
 .btn-new { border: 1px solid var(--control-line); }
-.history-toggle:focus-visible, .history-del:focus-visible { outline-offset: -3px; }
+.history-toggle:focus-visible, .aside-toggle:focus-visible, .history-del:focus-visible { outline-offset: -3px; }
 .history-list { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overscroll-behavior: contain; padding: 5px; }
 .history-empty, .history-tip, .history-time, .bubble-meta, .bubble-sources, .composer-foot, .ask-aside-tip, .ask-chat-head p, .ask-aside-head p {
   font-size: .8125rem;
@@ -775,6 +803,8 @@ h1, h2, p { margin: 0; }
 @container qa (min-width: 900px) {
   .ask-history:not(.open) .history-toggle { flex-direction: column; flex: 1; padding: 16px 0; }
   .ask-history:not(.open) .history-toggle-label { writing-mode: vertical-rl; letter-spacing: .16em; }
+  .ask-aside.collapsed .aside-toggle { flex-direction: column; flex: 1; padding: 16px 0; justify-content: flex-start; }
+  .ask-aside.collapsed .aside-toggle-label { writing-mode: vertical-rl; letter-spacing: .16em; }
 }
 
 /* 正文单独滚动；建议、附件和错误信息不能抢走输入框的空间 */
@@ -884,12 +914,15 @@ h1, h2, p { margin: 0; }
   .ask-aside-scroll { padding-bottom: 160px; scroll-padding-bottom: 160px; }
 }
 
-/* 平板与小桌面：历史从窄列切换为横条，相关知识点仍然可达 */
+/* 平板与小桌面：历史从窄列切换为横条，相关讲次仍然可达 */
 @container qa (max-width: 899.99px) {
   .ask-layout, .ask-layout.history-open {
     --gap: 10px;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: var(--history) minmax(0, 1fr) clamp(180px, 24cqh, 236px);
+  }
+  .ask-layout.aside-collapsed, .ask-layout.history-open.aside-collapsed {
+    grid-template-rows: var(--history) minmax(0, 1fr) 48px;
   }
   .ask-layout.history-open { --history: clamp(132px, 23cqh, 210px); }
   .ask-history { border-right: 0; border-bottom: 1px solid var(--border); }
@@ -898,10 +931,12 @@ h1, h2, p { margin: 0; }
   .history-list { align-self: stretch; }
   .history-panel-head { flex-direction: column; justify-content: center; gap: 4px; }
   .history-tip { flex: 0 1 9em; align-self: center; }
-  .ask-aside { border-left: 0; border-top: 1px solid var(--border); margin-right: 116px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); grid-template-rows: minmax(0, 1fr) auto; }
+  .ask-aside { border-left: 0; border-top: 1px solid var(--border); margin-right: 116px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); grid-template-rows: auto minmax(0, 1fr) auto; }
+  .ask-aside .aside-toggle { grid-column: 1 / -1; height: 46px; padding: 0 12px; justify-content: flex-start; }
+  .ask-aside.collapsed { display: flex; margin-right: 116px; }
   .ask-aside-head { padding: 12px; overflow-y: auto; }
   .ask-aside-foot { margin-right: 0; padding: 8px 12px; overflow-y: auto; max-height: 76px; }
-  .ask-aside-scroll { grid-row: 1 / -1; grid-column: 2; padding: 12px; }
+  .ask-aside-scroll { grid-row: 2 / -1; grid-column: 2; padding: 12px; }
 }
 @container qa (max-width: 899.99px) and (max-height: 550px) {
   .ask-layout, .ask-layout.history-open {
@@ -1033,8 +1068,10 @@ h1, h2, p { margin: 0; }
     .ask-layout {
       --gap: clamp(16px, 1.35cqi, 26px);
       --history: 52px;
-      grid-template-columns: var(--history) minmax(0, 1fr) clamp(334px, 25cqi, 488px);
+      --aside: clamp(334px, 25cqi, 488px);
+      grid-template-columns: var(--history) minmax(0, 1fr) var(--aside);
     }
+    .ask-layout.aside-collapsed { --aside: 48px; }
     .ask-layout.history-open { --history: clamp(226px, 13.5cqi, 254px); }
     /* 无论是否已有消息，输出区独立滚动，输入区接在下方。 */
     .chat-stage { flex: 1 1 0; }

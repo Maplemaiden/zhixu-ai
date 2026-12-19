@@ -17,3 +17,13 @@ export function deckForChapter(chapterId) {
 export function hasLectureDeck(chapterId) {
   return !!lectureDecks[chapterId]?.slides?.length;
 }
+
+/** 用 methodId / topicId / chapterId 找回课件讲次 */
+export function chapterIdForMethod(refId) {
+  if (!refId) return null;
+  if (lectureDecks[refId]?.slides?.length) return refId;
+  for (const d of Object.values(lectureDecks)) {
+    if (d.methodId === refId || d.topicId === refId) return d.chapterId;
+  }
+  return null;
+}

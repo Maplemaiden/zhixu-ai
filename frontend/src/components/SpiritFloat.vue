@@ -4,7 +4,7 @@ import { api } from "../api";
 import { useSpeech } from "../composables/useSpeech";
 import { findTopic, resolveTopicRef } from "../data/catalog";
 import { renderRichText } from "../utils/renderRichText";
-import { answerToSpeakLines } from "../utils/speakPlain";
+import { answerToSpeakLines, stripAskSourceCitations } from "../utils/speakPlain";
 import SpiritAvatarClip from "./SpiritAvatarClip.vue";
 
 const props = defineProps({
@@ -49,6 +49,8 @@ const input = ref("");
 const loading = ref(false);
 const error = ref("");
 const lastReply = ref("");
+/** 浮层刚问过：字幕跟回答走，不被课件/学习台定格句盖住 */
+const holdingReply = ref(false);
 const rootEl = ref(null);
 const clipRef = ref(null);
 
@@ -71,17 +73,15 @@ const methodId = computed(
 
 const isSpeaking = computed(() => props.externalSpeaking || speaking.value);
 const isPaused = computed(() => (props.externalSpeaking ? props.externalPaused : paused.value));
-const line = computed(() => {
+const rawLine = computed(() => {
   if (loading.value) return "知知思考中…";
+  if (holdingReply.value) return lastReply.value || currentLine.value || "";
   // 外部口播（含说完后的定格句）优先；勿回落到「第N讲学习台」课标题
-  let raw = "";
-  if (props.externalLine) raw = props.externalLine;
-  else if (currentLine.value) raw = currentLine.value;
-  else if (lastReply.value) raw = lastReply.value;
-  else return "知知";
-  // 浮层字幕区固定高度，过长只截断展示，避免把整块面板撑大
-  const plain = String(raw).replace(/\s+/g, " ").trim();
-  return plain.length > 72 ? `${plain.slice(0, 72)}…` : plain;
+  return props.externalLine || currentLine.value || lastReply.value || "";
+});
+const line = computed(() => {
+  const raw = String(rawLine.value || "").trim();
+  return raw || "知知";
 });
 
 const statusLabel = computed(() => {
@@ -394,6 +394,12 @@ async function sendQuick() {
   if (!q || loading.value) return;
   loading.value = true;
   error.value = "";
+  holdingReply.value = true;
+  lastReply.value = "";
+  if (!expanded.value) {
+    expanded.value = true;
+    nextTick(() => placeExpandedNearDock());
+  }
   emit("stop-external");
   stop();
   try {
@@ -401,7 +407,7 @@ async function sendQuick() {
       section: null,
       sectionLabel: "浮层知知",
     });
-    const answer = res.answer || "这次没答上来，换个问法试试。";
+    const answer = stripAskSourceCitations(res.answer || "这次没答上来，换个问法试试。");
     lastReply.value = answer;
     input.value = "";
     // 与答疑空间一致：按句云 TTS（Cherry），失败不掉浏览器系统音
@@ -437,6 +443,8 @@ watch(
   () => [props.visible, props.scene],
   ([v]) => {
     expanded.value = false;
+    holdingReply.value = false;
+    lastReply.value = "";
     if (!v) return;
     nextTick(applyOpenState);
   }
@@ -447,6 +455,8 @@ watch(
   () => [props.clipPlaying, props.externalSpeaking],
   ([clipOn, speakOn]) => {
     if (!props.visible) return;
+    // 课件/短片重新开口：放下浮层回答，字幕回到当前口播
+    if (clipOn || (speakOn && !speaking.value)) holdingReply.value = false;
     if (!(clipOn || speakOn)) return;
     revealIfMinimized();
   }
@@ -577,7 +587,11 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div class="spirit-line" v-html="renderRichText(line, { math: true })" />
+          <div
+            class="spirit-line"
+            :title="rawLine && rawLine !== '知知思考中…' ? '可滚动查看全文' : undefined"
+            v-html="renderRichText(line, { math: true })"
+          />
 
           <textarea
             v-model="input"
@@ -597,6 +611,18 @@ onUnmounted(() => {
         </div>
       </template>
       <template v-else>
+        <div class="spirit-dock-hover no-drag" @pointerdown.stop>
+          <button
+            class="icon-btn play-btn"
+            type="button"
+            :title="isSpeaking && !isPaused ? '暂停' : '从暂停处继续 / 播放'"
+            :aria-label="isSpeaking && !isPaused ? '停止' : '播放'"
+            @click.stop="togglePlay"
+          >
+            {{ isSpeaking && !isPaused ? "停止" : "播放" }}
+          </button>
+          <button class="icon-btn" type="button" title="关闭" aria-label="关闭" @click.stop="minimize">×</button>
+        </div>
         <span v-if="(isSpeaking && !isPaused) || clipPlaying" class="spirit-pulse" />
       </template>
     </div>
@@ -614,6 +640,26 @@ onUnmounted(() => {
 .spirit-dock-stage, .spirit-frame { width: 100%; height: 100%; border-radius: inherit; }
 .spirit-frame :deep(.spirit-clip) { height: 100%; width: 100%; aspect-ratio: auto; }
 .spirit-pulse { position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 2px var(--ok); pointer-events: none; }
+.spirit-dock-hover {
+  position: absolute;
+  z-index: 2;
+  top: 6px;
+  left: 4px;
+  right: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .15s ease;
+}
+.spirit-dock:hover .spirit-dock-hover,
+.spirit-dock:focus-within .spirit-dock-hover {
+  opacity: 1;
+  pointer-events: auto;
+}
+.dragging .spirit-dock-hover { opacity: 0; pointer-events: none; }
 .spirit-panel {
   width: 360px;
   height: 280px;
@@ -645,6 +691,19 @@ button { flex: none; border: 0; border-radius: var(--radius); min-height: var(--
 button:focus-visible, .spirit-side textarea:focus-visible { outline-offset: 0; }
 .icon-btn { width: var(--tool); line-height: 1; color: var(--text); font-size: 1.125rem; background: var(--bg); }
 .icon-btn.play-btn { width: auto; min-width: 48px; font-size: .875rem; }
+.spirit-dock-hover .icon-btn {
+  min-height: 28px;
+  width: 28px;
+  padding: 0;
+  font-size: .8125rem;
+  box-shadow: var(--shadow-float);
+}
+.spirit-dock-hover .icon-btn.play-btn {
+  width: auto;
+  min-width: 36px;
+  padding-inline: 6px;
+  font-size: .75rem;
+}
 .spirit-line { flex: 1; min-height: 48px; padding: 6px 8px; border-top: 1px solid var(--border); font-size: .875rem; line-height: 1.55; overflow-y: auto; overflow-wrap: anywhere; color: var(--text); }
 .spirit-line :deep(.md-p) { margin: 0; }
 .spirit-side textarea { flex: none; width: 100%; font-size: 1rem; line-height: 1.4; padding: 4px 8px; resize: none; border: 1px solid var(--control-line); border-radius: var(--radius); background: var(--surface); cursor: text; }

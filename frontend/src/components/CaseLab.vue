@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { api } from "../api";
 import { renderRichText } from "../utils/renderRichText";
-import { clipForSpeak } from "../utils/speakPlain";
+import { clipForSpeak, stripAskSourceCitations } from "../utils/speakPlain";
 import HintTip from "./HintTip.vue";
 
 const props = defineProps({
@@ -52,7 +52,6 @@ const explainLoading = ref(false);
 const error = ref("");
 const weightNotice = ref("");
 const explainText = ref("");
-const explainSources = ref([]);
 const resultsEl = ref(null);
 const playPhase = ref("open");
 const guessPick = ref("");
@@ -442,7 +441,6 @@ function resetDraftFromCase() {
   currentResult.value = null;
   caseBrief.value = null;
   explainText.value = "";
-  explainSources.value = [];
   error.value = "";
   weightNotice.value = "";
   guessPick.value = "";
@@ -1021,7 +1019,6 @@ async function explainChange() {
   const mySeq = ++explainSeq;
   explainLoading.value = true;
   explainText.value = "";
-  explainSources.value = [];
   error.value = "";
   try {
     const before = resultSummary(baselineResult.value, "调整前");
@@ -1040,8 +1037,7 @@ async function explainChange() {
       sectionLabel: heading.value,
     });
     if (mySeq !== explainSeq) return;
-    explainText.value = res.answer || "暂时没有生成解释。";
-    explainSources.value = res.sources || [];
+    explainText.value = stripAskSourceCitations(res.answer || "暂时没有生成解释。");
     emit("speak", [clipForSpeak(explainText.value, 360)]);
   } catch (e) {
     if (mySeq !== explainSeq) return;
@@ -1472,12 +1468,6 @@ watch(
           <div v-if="explainText" class="concept-box explain-box">
             <h4>知知解释</h4>
             <div class="panel-md" v-html="renderRichText(explainText, { math: true })" />
-            <div v-if="explainSources.length" class="tiny" style="margin-top: 8px">
-              来源：
-              <span v-for="(s, i) in explainSources" :key="i">
-                {{ s.source }}{{ s.title ? " · " + s.title : "" }}{{ i < explainSources.length - 1 ? "；" : "" }}
-              </span>
-            </div>
           </div>
           </template>
         </section>
@@ -1970,12 +1960,6 @@ watch(
               <div v-if="explainText" class="concept-box explain-box">
                 <h4>知知解释</h4>
                 <div class="panel-md" v-html="renderRichText(explainText, { math: true })" />
-                <div v-if="explainSources.length" class="tiny" style="margin-top: 8px">
-                  来源：
-                  <span v-for="(s, i) in explainSources" :key="i">
-                    {{ s.source }}{{ s.title ? " · " + s.title : "" }}{{ i < explainSources.length - 1 ? "；" : "" }}
-                  </span>
-                </div>
               </div>
             </div>
           </div>

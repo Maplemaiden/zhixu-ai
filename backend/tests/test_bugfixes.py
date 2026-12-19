@@ -2,7 +2,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.routers.quiz import GradeBody, grade, list_questions
-from app.routers.teach import AskBody, ChatTurn, ask
+from app.routers.teach import AskBody, ChatTurn, ask, _strip_source_citations
 from app.services import lesson_reading, rag, user_db
 from app.solvers.expected_value import ExpectedValueInput, solve as solve_ev
 from app.solvers.madm import MadmInput, solve as solve_madm
@@ -130,6 +130,14 @@ def test_teach_ask_blank_rejected_and_history_accepted():
     )
     assert "answer" in res
     assert len(res["sources"]) > 0
+
+
+def test_strip_source_citations_drops_md_footer():
+    body = "请作答，我再为你核对并讲解。"
+    assert _strip_source_citations(f"{body}\n\n引用来源：概述_第一讲.md") == body
+    assert _strip_source_citations(f"{body}\n\n---\n来源：期望值_第二讲.md") == body
+    assert _strip_source_citations(f"{body}（来源：概述_第一讲.md）") == body
+    assert _strip_source_citations(body) == body
 
 
 def test_madm_topsis_huge_value_does_not_overflow_column():

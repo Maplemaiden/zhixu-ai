@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import sqlite3
 import time
@@ -10,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from app.config import get_settings
+
+_SNAP_NAME = re.compile(r"^[0-9a-f-]{36}\.jpg$", re.I)
 
 DEMO_USERS = [
     {"username": "demo", "password": "demo123", "display_name": "演示学生"},
@@ -71,6 +74,8 @@ def init_db() -> None:
               color TEXT NOT NULL DEFAULT 'amber',
               tag TEXT NOT NULL DEFAULT '',
               remark TEXT NOT NULL DEFAULT '',
+              source TEXT NOT NULL DEFAULT '',
+              image_name TEXT NOT NULL DEFAULT '',
               created_at REAL NOT NULL,
               updated_at REAL NOT NULL,
               FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -79,6 +84,7 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_notes_method ON notes(user_id, method_id);
             """
         )
+        _migrate_notes(conn)
         for demo in DEMO_USERS:
             row = conn.execute(
                 "SELECT id FROM users WHERE username = ?",
@@ -99,6 +105,37 @@ def init_db() -> None:
                 ),
             )
         conn.commit()
+
+
+def _migrate_notes(conn: sqlite3.Connection) -> None:
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(notes)").fetchall()}
+    if "source" not in cols:
+        conn.execute("ALTER TABLE notes ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+    if "image_name" not in cols:
+        conn.execute("ALTER TABLE notes ADD COLUMN image_name TEXT NOT NULL DEFAULT ''")
+
+
+def snaps_root() -> Path:
+    root = Path(get_settings().user_db_path).parent / "note_snaps"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _user_snap_dir(user_id: str) -> Path:
+    path = snaps_root() / str(user_id)
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def snap_file(user_id: str, image_name: str) -> Path | None:
+    name = (image_name or "").strip()
+    if not _SNAP_NAME.match(name):
+        return None
+    path = (_user_snap_dir(user_id) / name).resolve()
+    root = _user_snap_dir(user_id).resolve()
+    if root not in path.parents and path.parent != root:
+        return None
+    return path
 
 
 def _user_public(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
@@ -184,6 +221,7 @@ def user_from_token(token: str | None) -> dict[str, Any] | None:
 
 
 def _note_row(row: sqlite3.Row) -> dict[str, Any]:
+    keys = set(row.keys())
     return {
         "id": row["id"],
         "method_id": row["method_id"],
@@ -192,6 +230,8 @@ def _note_row(row: sqlite3.Row) -> dict[str, Any]:
         "color": row["color"],
         "tag": row["tag"] or "",
         "remark": row["remark"] or "",
+        "source": (row["source"] if "source" in keys else "") or "",
+        "image_name": (row["image_name"] if "image_name" in keys else "") or "",
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -221,6 +261,8 @@ def create_note(
     color: str = "amber",
     tag: str = "",
     remark: str = "",
+    source: str = "",
+    image_bytes: bytes | None = None,
 ) -> dict[str, Any]:
     quote = (quote or "").strip()
     if not quote:
@@ -229,28 +271,46 @@ def create_note(
         raise ValueError("高亮过长，请缩短选区")
     note_id = str(uuid.uuid4())
     now = time.time()
-    with _connect() as conn:
-        conn.execute(
-            """
-            INSERT INTO notes
-            (id, user_id, method_id, section_index, quote, color, tag, remark, created_at, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?)
-            """,
-            (
-                note_id,
-                user_id,
-                method_id.strip(),
-                int(section_index or 0),
-                quote,
-                (color or "amber").strip()[:20],
-                (tag or "").strip()[:40],
-                (remark or "").strip()[:500],
-                now,
-                now,
-            ),
-        )
-        conn.commit()
-        row = conn.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
+    src = (source or "").strip()[:20]
+    image_name = ""
+    snap_path: Path | None = None
+    if image_bytes:
+        if src != "ppt":
+            raise ValueError("仅课件截图可附带图片")
+        image_name = f"{note_id}.jpg"
+        snap_path = snap_file(user_id, image_name)
+        if not snap_path:
+            raise ValueError("截图文件名无效")
+        snap_path.write_bytes(image_bytes)
+    try:
+        with _connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO notes
+                (id, user_id, method_id, section_index, quote, color, tag, remark, source, image_name, created_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    note_id,
+                    user_id,
+                    method_id.strip(),
+                    int(section_index or 0),
+                    quote,
+                    (color or "amber").strip()[:20],
+                    (tag or "").strip()[:40],
+                    (remark or "").strip()[:500],
+                    src,
+                    image_name,
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
+    except Exception:
+        if snap_path:
+            snap_path.unlink(missing_ok=True)
+        raise
     return _note_row(row)
 
 
@@ -288,11 +348,42 @@ def update_note(
     return _note_row(row)
 
 
+def get_note(user_id: str, note_id: str) -> dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM notes WHERE id = ? AND user_id = ?",
+            (note_id, user_id),
+        ).fetchone()
+    return _note_row(row) if row else None
+
+
+def note_image_path(user_id: str, note_id: str) -> Path | None:
+    note = get_note(user_id, note_id)
+    if not note or not note.get("image_name"):
+        return None
+    path = snap_file(user_id, note["image_name"])
+    if not path or not path.is_file():
+        return None
+    return path
+
+
 def delete_note(user_id: str, note_id: str) -> bool:
     with _connect() as conn:
+        row = conn.execute(
+            "SELECT image_name FROM notes WHERE id = ? AND user_id = ?",
+            (note_id, user_id),
+        ).fetchone()
+        if not row:
+            return False
+        image_name = row["image_name"] or ""
         cur = conn.execute(
             "DELETE FROM notes WHERE id = ? AND user_id = ?",
             (note_id, user_id),
         )
         conn.commit()
-        return cur.rowcount > 0
+        ok = cur.rowcount > 0
+    if ok and image_name:
+        path = snap_file(user_id, image_name)
+        if path:
+            path.unlink(missing_ok=True)
+    return ok
