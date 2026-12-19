@@ -156,7 +156,7 @@ function schedulePrefetchNextPage(pageIndex) {
   // 本页首句先出声；再晚一点预取下一页，避免和当前页抢百炼
   nextPagePrefetchTimer = setTimeout(() => {
     nextPagePrefetchTimer = null;
-    cancelNextPagePrefetch = prefetchLinesSerial(lines);
+    cancelNextPagePrefetch = prefetchLinesSerial(lines, { allowCloud: false });
   }, 1800);
 }
 
@@ -183,7 +183,7 @@ function beginNarrationFor(pageIndex) {
   if (!lines.length) return;
   fullAnswer.value = "";
   captionExpanded.value = false;
-  speakLines(lines, { preferCloud: true });
+  speakLines(lines, { preferCloud: true, staticOnly: true });
   schedulePrefetchNextPage(pageIndex);
 }
 

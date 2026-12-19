@@ -23,7 +23,7 @@ const TOOLS = [
   { id: "mark", label: "荧光笔", hint: "半透明高亮" },
   { id: "text", label: "文字", hint: "可拖动的文字框" },
   { id: "clear", label: "橡皮", hint: "滑动擦掉笔迹；擦到文字会确认" },
-  { id: "snap", label: "截图", hint: "收入我的标注" },
+  { id: "snap", label: "截图", hint: "记入我的标注" },
 ];
 
 const PEN = { color: "#e11d48", width: 4, alpha: 1 };
@@ -49,12 +49,14 @@ const notes = ref([]);
 const editingId = ref("");
 const eraseCursor = ref(null);
 const eraseAsk = ref(null);
+const snapToast = ref("");
 
 /** @type {Record<number, Array<{tool:string, points:number[][]}>>} */
 let pages = {};
 /** @type {null | {tool:string, points:number[][]}} */
 let live = null;
 let statusTimer = 0;
+let toastTimer = 0;
 let slotRo = null;
 /** @type {null | {pointerId:number, ox:number, oy:number, sx:number, sy:number, moved:boolean}} */
 let drag = null;
@@ -400,6 +402,15 @@ function say(msg) {
     status.value = "";
     statusTimer = 0;
   }, 2200);
+}
+
+function showSnapToast(msg) {
+  snapToast.value = msg;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    snapToast.value = "";
+    toastTimer = 0;
+  }, 2600);
 }
 
 function slotEl() {
@@ -756,7 +767,7 @@ async function doSnap() {
       pageIndex: props.pageIndex,
       title: props.slideTitle || `第 ${props.pageIndex + 1} 页`,
     });
-    say("正在收入我的标注…");
+    say("正在记入我的标注…");
   } catch (e) {
     say(e?.message || "截图失败");
   } finally {
@@ -765,7 +776,16 @@ async function doSnap() {
 }
 
 function onSnapDone(ok, msg) {
-  say(ok ? msg || "已收入我的标注" : msg || "截图未保存");
+  if (ok) {
+    status.value = "";
+    if (statusTimer) {
+      clearTimeout(statusTimer);
+      statusTimer = 0;
+    }
+    showSnapToast("已记入我的标注");
+    return;
+  }
+  say(msg || "截图未保存");
 }
 
 watch(
@@ -842,6 +862,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (statusTimer) clearTimeout(statusTimer);
+  if (toastTimer) clearTimeout(toastTimer);
   window.removeEventListener("keydown", onKey);
   unbindDrag();
   unbindNoteDrag();
@@ -923,6 +944,7 @@ defineExpose({ onSnapDone, redraw });
         @pointerdown.stop
       />
     </div>
+    <div v-if="snapToast" class="snap-toast" role="status">{{ snapToast }}</div>
   </div>
   <Teleport defer to="#ppt-mark-dock">
     <div
@@ -1287,6 +1309,37 @@ defineExpose({ onSnapDone, redraw });
 .mark-chrome.status-up .mark-status {
   top: auto;
   bottom: calc(100% + 10px);
+}
+
+.snap-toast {
+  position: absolute;
+  left: 50%;
+  top: 16%;
+  z-index: 12;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: rgb(18 24 20 / .9);
+  border: 1px solid rgb(237 246 238 / .22);
+  color: #edf6ee;
+  font-size: 0.9375rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 10px 28px #00000044;
+  animation: snap-toast-in 0.28s ease;
+}
+@keyframes snap-toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
 }
 
 .erase-cursor {

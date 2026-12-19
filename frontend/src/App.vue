@@ -958,7 +958,7 @@ async function onPptSnapshot(payload) {
     if (item.method_id === methodId.value) {
       topicNotes.value = [item, ...topicNotes.value.filter((n) => n.id !== item.id)];
     }
-    pptRef.value?.onSnapDone?.(true, "已收入我的标注");
+    pptRef.value?.onSnapDone?.(true, "已记入我的标注");
   } catch (e) {
     pptRef.value?.onSnapDone?.(false, e?.message || "截图未保存");
   }

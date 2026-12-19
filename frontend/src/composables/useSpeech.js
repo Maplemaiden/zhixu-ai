@@ -1,6 +1,7 @@
 import { ref } from "vue";
 import { api } from "../api";
 import { CLASSROOM_CH1_MAP } from "../data/classroomCh1Tts";
+import { CLASSROOM_CH2_9_MAP } from "../data/classroomCh2to9Tts";
 import { CLASSROOM_PAGE1_BY_CHAPTER, CLASSROOM_PAGE1_MAP } from "../data/classroomPage1Tts";
 import { plainForTts } from "../utils/speakPlain";
 
@@ -61,6 +62,9 @@ export const CLASSROOM_SHARED_OPENINGS = CLASSROOM_PAGE1_MAP;
 /** 第一讲全页口播（录屏用）；重建：scripts/pregen_tts_classroom_ch1.py */
 export const CLASSROOM_CH1_STATIC = CLASSROOM_CH1_MAP;
 
+/** 第 2～10 讲全页口播；重建：scripts/pregen_tts_classroom_ch2_9.py */
+export const CLASSROOM_CH2_9_STATIC = CLASSROOM_CH2_9_MAP;
+
 /** @type {Map<string, string[]>} */
 const readyUrls = new Map();
 /** @type {Map<string, { promise: Promise<string[] | null>, abort: () => void, kind: "play" | "prefetch" }>} */
@@ -109,18 +113,29 @@ function registerStaticClassroomMap(mapping) {
 
 registerStaticClassroomMap(CLASSROOM_SHARED_OPENINGS);
 registerStaticClassroomMap(CLASSROOM_CH1_STATIC);
+registerStaticClassroomMap(CLASSROOM_CH2_9_STATIC);
+
+function staticClassroomUrl(key, raw = "") {
+  if (key && CLASSROOM_PAGE1_MAP[key]) return CLASSROOM_PAGE1_MAP[key];
+  if (raw && CLASSROOM_PAGE1_MAP[raw]) return CLASSROOM_PAGE1_MAP[raw];
+  if (key && CLASSROOM_CH1_MAP[key]) return CLASSROOM_CH1_MAP[key];
+  if (raw && CLASSROOM_CH1_MAP[raw]) return CLASSROOM_CH1_MAP[raw];
+  if (key && CLASSROOM_CH2_9_MAP[key]) return CLASSROOM_CH2_9_MAP[key];
+  if (raw && CLASSROOM_CH2_9_MAP[raw]) return CLASSROOM_CH2_9_MAP[raw];
+  return "";
+}
 
 function isStaticClassroomKey(key) {
   if (!key) return false;
-  if (CLASSROOM_PAGE1_MAP[key] || CLASSROOM_CH1_MAP[key]) return true;
+  if (staticClassroomUrl(key)) return true;
   const cleaned = plainForTts(key);
-  return !!(cleaned && (CLASSROOM_PAGE1_MAP[cleaned] || CLASSROOM_CH1_MAP[cleaned]));
+  return !!(cleaned && cleaned !== key && staticClassroomUrl(cleaned));
 }
 
 function rememberUrls(key, urls) {
   if (!key || !urls?.length) return;
   readyUrls.set(key, urls);
-  // 第一讲全页静态约 150 句，缓存上限要盖住；勿逐出静态课件口播
+  // 十讲静态口播上千句，只逐出动态句；勿逐出静态课件口播
   if (readyUrls.size > 400) {
     for (const k of readyUrls.keys()) {
       if (isStaticClassroomKey(k)) continue;
@@ -155,7 +170,7 @@ function urlsForLine(text) {
   const raw = String(text || "").trim();
   const key = cacheKey(text);
   if (!key && !raw) return null;
-  const local = CLASSROOM_PAGE1_MAP[key] || CLASSROOM_PAGE1_MAP[raw];
+  const local = staticClassroomUrl(key, raw);
   if (local) return [local];
   const hit = readyUrls.get(key) || readyUrls.get(raw);
   return hit?.length ? hit : null;
@@ -251,7 +266,7 @@ async function fetchCloudUrls(text, { kind = "prefetch", signal, force = false }
 }
 
 /** 后台预取一句；有静态/内存命中则只预热 Audio */
-export function prefetchPlain(text) {
+export function prefetchPlain(text, { allowCloud = true } = {}) {
   const key = cacheKey(text);
   if (!key) return;
   const ready = urlsForLine(key);
@@ -259,6 +274,7 @@ export function prefetchPlain(text) {
     warmUrls(ready);
     return;
   }
+  if (!allowCloud) return;
   void fetchCloudUrls(key);
 }
 
@@ -272,18 +288,19 @@ export function prefetchLines(lines) {
 }
 
 /** 下一页按句串行预取；可取消（含正在打的这一句）；不阻塞当前播放 */
-export function prefetchLinesSerial(lines) {
+export function prefetchLinesSerial(lines, { allowCloud = true } = {}) {
   const list = (lines || []).map((x) => String(x).trim()).filter(Boolean);
   let cancelled = false;
   const ac = new AbortController();
   void (async () => {
-    await ensureDeskMap();
+    if (allowCloud) await ensureDeskMap();
     for (const line of list) {
       if (cancelled) return;
       if (urlsForLine(line)) {
         warmUrls(urlsForLine(line));
         continue;
       }
+      if (!allowCloud) continue;
       await fetchCloudUrls(line, { kind: "prefetch", signal: ac.signal });
     }
   })();
@@ -321,6 +338,8 @@ export function useSpeech() {
   let onDoneCb = null;
   /** 答疑等场景：云 TTS 失败时不要掉到浏览器系统音 */
   let preferCloudOnly = false;
+  /** 课件口播：只播静态 wav，缺句跳过，不打百炼 */
+  let staticOnly = false;
   /** 本轮 speakLines 的第一句用 interrupt，后续句用 play（不 bump） */
   let needInterrupt = false;
   let localRate = 1;
@@ -368,6 +387,7 @@ export function useSpeech() {
     index.value = -1;
     onDoneCb = null;
     preferCloudOnly = false;
+    staticOnly = false;
     needInterrupt = false;
     if (opts.abortTts !== false) abortBackgroundTts(opts.keepTtsKeys || []);
   }
@@ -402,11 +422,11 @@ export function useSpeech() {
     // 答疑动态稿：只预取「下一句」，避免和首句抢同一路 TTS
     const depth = preferCloudOnly ? 1 : 4;
     for (let j = fromIndex; j < Math.min(list.length, fromIndex + depth); j += 1) {
-      prefetchPlain(list[j]);
+      prefetchPlain(list[j], { allowCloud: !staticOnly });
     }
   }
 
-  function speakLines(lines, { autoStart = true, startAt = 0, onDone = null, preferCloud = false } = {}) {
+  function speakLines(lines, { autoStart = true, startAt = 0, onDone = null, preferCloud = false, staticOnly: so = false } = {}) {
     // 统一再洗一遍：答疑/解释等入口即使未先清洗，也不念页码备注和 Markdown 表
     const list = (lines || [])
       .map((x) => plainForTts(x) || String(x || "").trim())
@@ -417,6 +437,7 @@ export function useSpeech() {
     unlockMediaPlayback();
     queue.value = list;
     preferCloudOnly = !!preferCloud;
+    staticOnly = !!so;
     needInterrupt = true;
     onDoneCb = typeof onDone === "function" ? onDone : null;
     if (!list.length || !autoStart) return;
@@ -473,6 +494,11 @@ export function useSpeech() {
       warmUrls(immediate);
       if (my === token) prefetchAhead(i + 1);
       await playUrlQueue(immediate, i, my);
+      return;
+    }
+    if (staticOnly) {
+      needInterrupt = false;
+      playFrom(i + 1);
       return;
     }
     const kind = needInterrupt ? "interrupt" : "play";
