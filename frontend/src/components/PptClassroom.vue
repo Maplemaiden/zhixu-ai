@@ -30,9 +30,13 @@ const stageScale = ref(1);
 /** 右侧缩略图：按实际槽宽 / 1280 算出的缩放比 */
 const thumbScale = ref(0.16);
 const lastCaption = ref("");
-const fullAnswer = ref("");
 const captionExpanded = ref(false);
 const dockCollapsed = ref(false);
+const askOpen = ref(false);
+const askMessages = ref([]);
+const askThreadEl = ref(null);
+/** 问答口播时不要改课件字幕 */
+const askSpeaking = ref(false);
 const thumbWindowMax = ref(12);
 const { speaking, paused, currentLine, stop: stopSpeech, speakLines, pause, resume, setPlaybackRate } = useSpeech();
 
@@ -78,7 +82,9 @@ let askSeq = 0;
 
 const slides = computed(() => props.deck?.slides || []);
 const slide = computed(() => slides.value[current.value] || null);
-const caption = computed(() => fullAnswer.value || currentLine.value || lastCaption.value || "");
+const caption = computed(() =>
+  askSpeaking.value ? lastCaption.value || "" : currentLine.value || lastCaption.value || ""
+);
 const canExpandCaption = computed(() => caption.value.length > 72 || caption.value.includes("\n"));
 
 function shouldLoadThumb(i) {
@@ -181,7 +187,7 @@ function haltSpeechPipeline() {
 function beginNarrationFor(pageIndex) {
   const lines = lectureLines(slides.value[pageIndex], pageIndex);
   if (!lines.length) return;
-  fullAnswer.value = "";
+  askSpeaking.value = false;
   captionExpanded.value = false;
   speakLines(lines, { preferCloud: true, staticOnly: true });
   schedulePrefetchNextPage(pageIndex);
@@ -224,8 +230,6 @@ function fitThumbs() {
  */
 function go(i, opts = {}) {
   if (i < 0 || i >= slides.value.length) return;
-  askSeq += 1;
-  askLoading.value = false;
 
   const immediate = opts.immediate === true;
   const silent = opts.silent === true;
@@ -237,8 +241,8 @@ function go(i, opts = {}) {
   current.value = i;
   if (i + 8 > thumbWindowMax.value) thumbWindowMax.value = Math.min(slides.value.length, i + 8);
   lastCaption.value = "";
-  fullAnswer.value = "";
   captionExpanded.value = false;
+  if (!immediate) autoPlay.value = false;
   scrollActiveThumb();
 
   if (silent) return;
@@ -261,7 +265,7 @@ function advance() {
   if (current.value >= slides.value.length - 1) {
     autoPlay.value = false;
     mode.value = "ppt";
-    say("这一段讲完了。可以点「考我一下」，或回看任一页。");
+    say("这一段讲完了。可以回看任一页，或在下面提问。");
     return;
   }
   go(current.value + 1, { immediate: true });
@@ -294,12 +298,6 @@ function setMode(m) {
   clearAdvance();
 }
 
-const PAGE_ASK_PROMPTS = {
-  simplify: "请用更口语、更短的话讲清这一页的要点，不要照读课件原文。",
-  example: "请结合本讲举一个简短课堂例子，说明这一页在干什么。不要复述课件原文。",
-  quiz: "请就这一页出一道小题考我：只出题干（选择题请带选项），先不要公布答案。",
-};
-
 function pageAskQuestion(userText) {
   const s = slide.value;
   const spoken = pageNarrationText(s);
@@ -313,47 +311,55 @@ function pageAskQuestion(userText) {
     .join("\n");
 }
 
-async function askAboutPage(userText, { loadingText } = {}) {
+function scrollAskThread() {
+  nextTick(() => {
+    const el = askThreadEl.value;
+    if (el) el.scrollTop = el.scrollHeight;
+  });
+}
+
+async function askAboutPage(userText) {
   const s = slide.value;
   const text = String(userText || "").trim();
   if (!s || !text || askLoading.value) return;
 
   autoPlay.value = false;
   haltSpeechPipeline();
+  askSpeaking.value = true;
+
+  const history = askMessages.value
+    .filter((m) => m.role === "user" || m.role === "assistant")
+    .slice(-6)
+    .map((m) => ({ role: m.role, text: String(m.text || "") }));
 
   const mySeq = ++askSeq;
   askLoading.value = true;
-  captionExpanded.value = false;
-  fullAnswer.value = loadingText || "知知正在结合本页课件生成解答…";
+  askOpen.value = true;
+  askMessages.value.push({ role: "user", text });
+  scrollAskThread();
   try {
     const res = await api.ask(pageAskQuestion(text), props.deck.methodId, {
       section: 0,
       sectionLabel: `课件讲解 · ${s?.meta || ""}`,
+      history,
     });
     if (mySeq !== askSeq) return;
     const ans = stripAskSourceCitations(
       res.answer || res.text || "我这边暂时没有生成出回答，请换个问法，或进入本讲学习台。"
     );
-    fullAnswer.value = ans;
-    captionExpanded.value = ans.length > 72;
+    askMessages.value.push({ role: "assistant", text: ans });
+    scrollAskThread();
     const lines = answerToSpeakLines(ans);
     if (lines.length) speakLines(lines, { preferCloud: true });
   } catch (e) {
     if (mySeq !== askSeq) return;
     const fallback = `先看本页标题和要点。（在线答疑暂不可用：${e.message || "网络错误"}。）`;
-    fullAnswer.value = fallback;
+    askMessages.value.push({ role: "assistant", text: fallback });
+    scrollAskThread();
     speakLines([fallback], { preferCloud: true });
   } finally {
     if (mySeq === askSeq) askLoading.value = false;
   }
-}
-
-function quickAsk(kind) {
-  const text = PAGE_ASK_PROMPTS[kind];
-  if (!text) return;
-  const loadingText =
-    kind === "quiz" ? "知知正在就这一页出题…" : kind === "example" ? "知知正在举个例子…" : "知知正在换种说法…";
-  askAboutPage(text, { loadingText });
 }
 
 function sendAsk() {
@@ -361,6 +367,11 @@ function sendAsk() {
   if (!text || askLoading.value) return;
   askInput.value = "";
   askAboutPage(text);
+}
+
+function toggleAskThread() {
+  askOpen.value = !askOpen.value;
+  if (askOpen.value) scrollAskThread();
 }
 
 function clampPage(i) {
@@ -378,8 +389,9 @@ function bootDeck() {
   thumbWindowMax.value = Math.max(12, current.value + 8);
   mode.value = "ppt";
   lastCaption.value = "";
-  fullAnswer.value = "";
   captionExpanded.value = false;
+  askOpen.value = false;
+  askMessages.value = [];
   if (current.value === 0) beginNarrationFor(0);
   scrollActiveThumb();
   nextTick(() => {
@@ -402,7 +414,7 @@ watch(paused, () => {
 });
 
 watch(currentLine, (v) => {
-  if (v) lastCaption.value = v;
+  if (v && !askSpeaking.value) lastCaption.value = v;
   emitSpeech();
 });
 
@@ -469,6 +481,16 @@ function onSnapshot(payload) {
   emit("snapshot", payload);
 }
 
+function onStageClick(e) {
+  if (e.target.closest("button, a, input, textarea, label, select, .ask-pane, .caption-bar")) return;
+  const board = e.currentTarget;
+  const rect = board.getBoundingClientRect();
+  if (!rect.width) return;
+  const x = e.clientX - rect.left;
+  if (x < rect.width * 0.22) go(current.value - 1);
+  else go(current.value + 1);
+}
+
 defineExpose({
   stopAll: stopAuto,
   goToPage: go,
@@ -517,6 +539,7 @@ defineExpose({
                 width: `${SLIDE_W * stageScale}px`,
                 height: `${SLIDE_H * stageScale}px`,
               }"
+              @click="onStageClick"
             >
               <div
                 class="slide-surface"
@@ -581,7 +604,7 @@ defineExpose({
                 :class="{ expanded: captionExpanded }"
                 v-html="renderRichText(caption, { math: true })"
               />
-              <p v-else class="caption-text">点播放，听知知讲这一页</p>
+              <p v-else class="caption-text">点击课件翻页，听知知讲这一页</p>
               <label class="rate-ctl">
                 <span class="rate-ctl-label">倍速</span>
                 <select :value="speechRate" aria-label="口播倍速" @change="onRateChange">
@@ -598,37 +621,57 @@ defineExpose({
               </button>
             </div>
 
-            <div v-show="!dockCollapsed" class="screen-bar">
-              <div class="transport">
-                <button class="control" type="button" :disabled="current === 0" @click="go(current - 1)">← 上一页</button>
-                <button class="control primary" type="button" @click="play">
-                  {{ autoPlay ? "❚❚ 暂停" : "▶ 播放" }}
-                </button>
-                <button
-                  class="control"
-                  type="button"
-                  :disabled="current >= slides.length - 1"
-                  @click="go(current + 1)"
-                >
-                  下一页 →
-                </button>
-              </div>
-              <div class="ask-tools">
-                <div class="chip-row">
-                  <button type="button" class="chip" :disabled="askLoading" @click="quickAsk('simplify')">这页没听懂</button>
-                  <button type="button" class="chip" :disabled="askLoading" @click="quickAsk('example')">举个例子</button>
-                  <button type="button" class="chip" :disabled="askLoading" @click="quickAsk('quiz')">考我一下</button>
+            <div v-show="!dockCollapsed" class="ask-pane">
+              <div
+                v-if="askOpen"
+                ref="askThreadEl"
+                class="ask-thread"
+                role="log"
+                aria-live="polite"
+                aria-label="课件问答"
+              >
+                <div class="ask-thread-head">
+                  <span>问答</span>
+                  <button type="button" class="ask-thread-btn" :disabled="!askMessages.length" @click="askMessages = []">清空</button>
                 </div>
-                <form class="ask-inline" @submit.prevent="sendAsk">
-                  <input
-                    v-model="askInput"
-                    :disabled="askLoading"
-                    placeholder="提问本页…" aria-label="提问本页"
-                    @keydown.enter="(e) => { if (e.isComposing || e.keyCode === 229) e.preventDefault(); }"
+                <p v-if="!askMessages.length && !askLoading" class="ask-empty">还没有问答。问一句，知知会记着这次对话。</p>
+                <div
+                  v-for="(m, i) in askMessages"
+                  :key="i"
+                  class="ask-bubble"
+                  :class="m.role"
+                >
+                  <div
+                    v-if="m.role === 'assistant'"
+                    class="ask-bubble-body"
+                    v-html="renderRichText(m.text, { math: true })"
                   />
-                  <button type="submit" :disabled="askLoading">{{ askLoading ? "…" : "问" }}</button>
-                </form>
+                  <p v-else class="ask-bubble-body">{{ m.text }}</p>
+                </div>
+                <div v-if="askLoading" class="ask-bubble assistant">
+                  <p class="ask-bubble-body">知知正在想…</p>
+                </div>
               </div>
+              <form class="ask-inline" @submit.prevent="sendAsk">
+                <input
+                  v-model="askInput"
+                  :disabled="askLoading"
+                  placeholder="问知知…"
+                  aria-label="问知知"
+                  @keydown.enter="(e) => { if (e.isComposing || e.keyCode === 229) e.preventDefault(); }"
+                />
+                <button type="submit" class="ask-send" :disabled="askLoading">{{ askLoading ? "…" : "问" }}</button>
+                <button
+                  type="button"
+                  class="ask-expand"
+                  :aria-expanded="askOpen"
+                  :aria-label="askOpen ? '收起问答' : '展开问答'"
+                  :title="askOpen ? '收起问答' : '展开问答'"
+                  @click="toggleAskThread"
+                >
+                  {{ askOpen ? "收起" : "展开" }}
+                </button>
+              </form>
             </div>
           </div>
         </div>
@@ -735,7 +778,7 @@ button { flex: none; border: 0; padding: 6px 12px; border-radius: var(--radius);
 .screen-top { font-size: .8125rem; color: var(--rail-text); justify-content: space-between; flex-wrap: wrap; gap: 4px; }
 .live { color: var(--mint); }
 .stage-slot { position: relative; flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); place-items: center; min-height: 108px; }
-.stage-board { position: relative; grid-area: 1 / 1; border-radius: 4px; overflow: hidden; background: #fff; }
+.stage-board { position: relative; grid-area: 1 / 1; border-radius: 4px; overflow: hidden; background: #fff; cursor: pointer; }
 .ppt-mark-dock {
   grid-area: 1 / 1;
   position: absolute;
@@ -919,18 +962,74 @@ button { flex: none; border: 0; padding: 6px 12px; border-radius: var(--radius);
   font-size: .8125rem;
   font-weight: 650;
 }
-.screen-bar { flex: none; display: flex; flex-direction: column; gap: 6px; }
-.transport { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
-.ask-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.chip-row { display: flex; flex-wrap: wrap; gap: 2px 4px; }
-.control, .chip { color: white; background: var(--rail-active); border: 1px solid var(--rail-text); }
-.control.primary { color: var(--rail); background: var(--mint); border-color: transparent; }
-.control:disabled, .ask-inline button:disabled, .chip:disabled { background: var(--rail-active); color: var(--rail-text); border-color: transparent; }
-.chip { background: transparent; color: var(--rail-text); border: 0; text-decoration: underline; text-underline-offset: 4px; min-height: var(--tool); padding-inline: 8px; }
-.ask-inline { display: flex; gap: 6px; flex: 1 1 220px; min-width: 0; }
+.ask-pane { position: relative; flex: none; display: flex; flex-direction: column; gap: 6px; z-index: 4; }
+.ask-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(36vh, 280px);
+  overflow-y: auto;
+  padding: 8px 10px 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--control-line);
+  background: #1c2620;
+  box-shadow: 0 -8px 22px rgba(0, 0, 0, 0.28);
+}
+.ask-thread-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--mint);
+  font-size: .8125rem;
+  font-weight: 650;
+  position: sticky;
+  top: 0;
+  background: #1c2620;
+  padding-bottom: 4px;
+  z-index: 1;
+}
+.ask-thread-btn {
+  min-height: 28px !important;
+  padding: 0 8px !important;
+  color: var(--rail-text) !important;
+  background: transparent !important;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ask-bubble { display: flex; }
+.ask-bubble.user { justify-content: flex-end; }
+.ask-bubble.assistant { justify-content: flex-start; }
+.ask-bubble-body {
+  margin: 0;
+  max-width: 92%;
+  padding: 7px 10px;
+  border-radius: 10px;
+  font-size: .875rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.ask-bubble.user .ask-bubble-body { background: var(--mint); color: var(--rail); }
+.ask-bubble.assistant .ask-bubble-body { background: var(--rail-active); color: #edf6ee; }
+.ask-bubble-body :deep(.md-p), .ask-bubble-body :deep(.md-h) { margin: 0; color: inherit; }
+.ask-empty {
+  margin: 0;
+  color: var(--rail-text);
+  font-size: .875rem;
+  line-height: 1.5;
+  padding: 4px 2px 6px;
+}
+.ask-inline { display: flex; gap: 6px; min-width: 0; }
 .ask-inline input { flex: 1; width: 100%; min-width: 0; height: var(--hit); border-radius: var(--radius); border: 1px solid var(--rail-text); font-size: 1rem; color: white; padding-inline: 10px; background: var(--rail-active); }
 .ask-inline input::placeholder { color: var(--rail-text); }
-.ask-inline button { min-width: 44px; color: var(--rail); background: #fff; }
+.ask-send { min-width: 44px; color: var(--rail); background: #fff; }
+.ask-expand {
+  min-width: 52px;
+  color: #edf6ee;
+  background: var(--rail-active);
+  border: 1px solid var(--rail-text);
+}
+.ask-send:disabled { background: var(--rail-active); color: var(--rail-text); border-color: transparent; }
 .thumb-rail {
   min-height: 0;
   display: flex;
@@ -1075,8 +1174,6 @@ button { flex: none; border: 0; padding: 6px 12px; border-radius: var(--radius);
 }
 @container room (max-width: 840px) {
   .screen { padding: 8px; gap: 6px; }
-  .transport { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-  .transport button { padding: 4px 2px; }
   .ask-inline { flex-basis: 100%; max-width: none; }
   .caption-bar { padding: 4px 8px; gap: 6px; }
   .rate-ctl-label { display: none; }
@@ -1103,12 +1200,11 @@ button { flex: none; border: 0; padding: 6px 12px; border-radius: var(--radius);
   .ppt-top { padding-inline: 4px; }
   .pill { font-size: .8125rem; }
   .mode-switch button, .top-left button { padding-inline: 4px; }
-  .transport, .ask-tools { gap: 4px; }
+  .ask-inline { gap: 4px; }
 }
 @media (max-height: 500px) and (min-width: 641px) {
   .screen { gap: 4px; min-height: 0; padding: 4px 8px; }
   .screen-top { font-size: .75rem; }
-  .transport { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   .ask-inline { flex-basis: 100%; max-width: none; }
   .caption-text.expanded { max-height: 80px; }
 }

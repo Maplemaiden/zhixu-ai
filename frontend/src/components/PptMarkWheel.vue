@@ -874,7 +874,7 @@ defineExpose({ onSnapDone, redraw });
 </script>
 
 <template>
-  <div ref="markRootEl" class="mark-root">
+  <div ref="markRootEl" class="mark-root" @click.stop>
     <canvas
       ref="canvasEl"
       class="ink-canvas"
